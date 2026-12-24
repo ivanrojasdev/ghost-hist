@@ -10,7 +10,7 @@ use std::{
     env,
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{self, Command},
 };
 
@@ -66,11 +66,61 @@ fn find_suggestion<'a>(history: &'a [String], input: &str) -> Option<&'a str> {
         .map(|s| s.as_str())
 }
 
+fn format_unix_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if let Ok(home) = env::var("USERPROFILE") {
+        let home_norm = home.replace('\\', "/");
+        if s.eq_ignore_ascii_case(&home_norm) {
+            return "~".to_string();
+        }
+        if let Some(rest) = s.strip_prefix(&home_norm) {
+            return format!("~{rest}");
+        }
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return format!("/{drive}{}", &s[2..]);
+    }
+    s
+}
+
+fn git_branch() -> Option<String> {
+    let output = Command::new("git")
+        .args(["branch", "--show-current"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if branch.is_empty() {
+        None
+    } else {
+        Some(branch)
+    }
+}
+
 fn current_prompt() -> String {
+    let user = env::var("USERNAME")
+        .or_else(|_| env::var("USER"))
+        .unwrap_or_else(|_| "user".to_string());
+    let host = env::var("COMPUTERNAME")
+        .or_else(|_| env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "pc".to_string())
+        .to_lowercase();
+    let msystem = env::var("MSYSTEM").unwrap_or_else(|_| "MINGW64".to_string());
+
     let cwd = env::current_dir()
-        .map(|p| p.display().to_string())
+        .map(|p| format_unix_path(&p))
         .unwrap_or_else(|_| "~".to_string());
-    format!("{cwd} $ ")
+
+    let branch = match git_branch() {
+        Some(b) => format!(" \x1b[36m({b})\x1b[0m"),
+        None => String::new(),
+    };
+
+    format!("\x1b[32m{user}@{host}\x1b[0m \x1b[35m{msystem}\x1b[0m \x1b[33m{cwd}\x1b[0m{branch}")
 }
 
 fn render(
@@ -101,10 +151,13 @@ fn render(
     stdout.flush()
 }
 
-fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
+fn read_line(history: &[String], prompt_header: &str) -> io::Result<String> {
     let mut input = String::new();
     let mut hist_idx: Option<usize> = None;
     let mut stdout = io::stdout();
+
+    println!("{prompt_header}");
+    let prompt = "$ ";
 
     terminal::enable_raw_mode()?;
 
