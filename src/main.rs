@@ -107,7 +107,7 @@ fn current_prompt() -> String {
         None => String::new(),
     };
 
-    format!("\x1b[32m➜\x1b[0m  \x1b[36m{cwd}\x1b[0m{branch} ")
+    format!("\x1b[32m❯\x1b[0m  \x1b[36m{cwd}\x1b[0m{branch} ")
 }
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
