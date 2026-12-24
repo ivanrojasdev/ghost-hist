@@ -145,7 +145,9 @@ fn current_prompt(venv_dir: Option<&Path>) -> String {
     };
 
     let venv = match active_venv(venv_dir) {
-        Some(v) => format!("\x1b[33m({v})\x1b[0m "),
+        Some(v) => format!(
+            "\x1b[38;2;229;216;155m(\x1b[38;2;200;205;213m{v}\x1b[38;2;229;216;155m)\x1b[0m "
+        ),
         None => String::new(),
     };
 
