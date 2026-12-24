@@ -8,18 +8,21 @@ use crossterm::{
 use std::{
     collections::HashSet,
     env,
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     path::PathBuf,
+    process::{self, Command},
 };
 
-fn load_history() -> Vec<String> {
+fn history_path() -> PathBuf {
     let home = env::var("HOME")
         .or_else(|_| env::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".to_string());
-    let path = PathBuf::from(home).join(".bash_history");
+    PathBuf::from(home).join(".bash_history")
+}
 
-    let Ok(file) = File::open(path) else {
+fn load_history() -> Vec<String> {
+    let Ok(file) = File::open(history_path()) else {
         return Vec::new();
     };
 
@@ -30,7 +33,6 @@ fn load_history() -> Vec<String> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
 
-    // Recorrer de más reciente a más antiguo y eliminar duplicados
     let mut seen = HashSet::new();
     let mut unique = Vec::new();
     for line in lines.into_iter().rev() {
@@ -39,6 +41,19 @@ fn load_history() -> Vec<String> {
         }
     }
     unique
+}
+
+fn append_history(history: &mut Vec<String>, cmd: &str) {
+    history.retain(|entry| entry != cmd);
+    history.insert(0, cmd.to_string());
+
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(history_path())
+    {
+        let _ = writeln!(file, "{cmd}");
+    }
 }
 
 fn find_suggestion<'a>(history: &'a [String], input: &str) -> Option<&'a str> {
@@ -51,14 +66,21 @@ fn find_suggestion<'a>(history: &'a [String], input: &str) -> Option<&'a str> {
         .map(|s| s.as_str())
 }
 
+fn current_prompt() -> String {
+    let cwd = env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "~".to_string());
+    format!("{cwd} $ ")
+}
+
 fn render(
-    stderr: &mut io::Stderr,
+    stdout: &mut io::Stdout,
     prompt: &str,
     input: &str,
     suggestion: Option<&str>,
 ) -> io::Result<()> {
     execute!(
-        stderr,
+        stdout,
         cursor::MoveToColumn(0),
         terminal::Clear(ClearType::CurrentLine),
         Print(prompt),
@@ -68,7 +90,7 @@ fn render(
     if let Some(full) = suggestion {
         let ghost = &full[input.len()..];
         execute!(
-            stderr,
+            stdout,
             SetForegroundColor(Color::DarkGrey),
             Print(ghost),
             ResetColor,
@@ -76,40 +98,33 @@ fn render(
         )?;
     }
 
-    stderr.flush()
+    stdout.flush()
 }
 
-fn main() -> io::Result<()> {
-    let history = load_history();
-    let prompt = "$ ";
+fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     let mut input = String::new();
     let mut hist_idx: Option<usize> = None;
-
-    // Usamos stderr para dibujar la UI y reservar stdout solo para el comando final
-    let mut stderr = io::stderr();
+    let mut stdout = io::stdout();
 
     terminal::enable_raw_mode()?;
 
-    let result = (|| -> io::Result<Option<String>> {
-        render(&mut stderr, prompt, &input, None)?;
+    let result = (|| -> io::Result<String> {
+        render(&mut stdout, prompt, &input, None)?;
 
         loop {
             if let Event::Key(key) = event::read()? {
-                // En Windows, crossterm emite Press y Release; ignoramos Release
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
 
-                // Ctrl+C o Ctrl+D -> cancelar / salir
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     match key.code {
                         KeyCode::Char('c') => {
-                            execute!(stderr, Print("\r\n"))?;
-                            return Ok(None);
+                            execute!(stdout, Print("\r\n"))?;
+                            return Ok(String::new());
                         }
-                        KeyCode::Char('d') if input.is_empty() => {
-                            execute!(stderr, Print("\r\n"))?;
-                            return Ok(None);
+                        KeyCode::Char('d') => {
+                            continue;
                         }
                         _ => {}
                     }
@@ -117,11 +132,11 @@ fn main() -> io::Result<()> {
 
                 match key.code {
                     KeyCode::Enter => {
-                        execute!(stderr, Print("\r\n"))?;
-                        return Ok(Some(input.clone()));
+                        execute!(stdout, Print("\r\n"))?;
+                        return Ok(input);
                     }
                     KeyCode::Tab | KeyCode::Right => {
-                        if let Some(full) = find_suggestion(&history, &input) {
+                        if let Some(full) = find_suggestion(history, &input) {
                             input = full.to_string();
                             hist_idx = None;
                         }
@@ -159,19 +174,64 @@ fn main() -> io::Result<()> {
                     _ => {}
                 }
 
-                let suggestion = find_suggestion(&history, &input);
-                render(&mut stderr, prompt, &input, suggestion)?;
+                let suggestion = find_suggestion(history, &input);
+                render(&mut stdout, prompt, &input, suggestion)?;
             }
         }
     })();
 
     terminal::disable_raw_mode()?;
+    result
+}
 
-    if let Ok(Some(cmd)) = result {
-        if !cmd.is_empty() {
-            println!("{cmd}");
+fn handle_cd(arg: &str) {
+    let target = if arg.is_empty() || arg == "~" {
+        env::var("HOME")
+            .or_else(|_| env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".to_string())
+    } else if let Some(rest) = arg.strip_prefix("~/") {
+        let home = env::var("HOME")
+            .or_else(|_| env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home)
+            .join(rest)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        arg.to_string()
+    };
+
+    if let Err(err) = env::set_current_dir(&target) {
+        eprintln!("cd: {target}: {err}");
+    }
+}
+
+fn main() -> io::Result<()> {
+    let mut history = load_history();
+
+    loop {
+        let prompt = current_prompt();
+        let cmd = read_line(&history, &prompt)?;
+
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "exit" {
+            process::exit(0);
+        }
+
+        append_history(&mut history, trimmed);
+
+        if trimmed == "cd" {
+            handle_cd("");
+        } else if let Some(arg) = trimmed.strip_prefix("cd ") {
+            handle_cd(arg.trim());
+        } else {
+            let status = Command::new("bash").args(["-c", trimmed]).status();
+            if let Err(err) = status {
+                eprintln!("ghost-hist: {err}");
+            }
         }
     }
-
-    Ok(())
 }
