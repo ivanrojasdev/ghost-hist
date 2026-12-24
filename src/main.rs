@@ -231,7 +231,18 @@ fn process_event(
                 return Ok(None);
             }
 
-            if key.modifiers.contains(KeyModifiers::CONTROL) {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+            // Enter puede llegar como Enter, '\n', '\r', Ctrl+J (LF) o Ctrl+M (CR)
+            let is_enter = matches!(key.code, KeyCode::Enter | KeyCode::Char('\n' | '\r'))
+                || (ctrl && matches!(key.code, KeyCode::Char('j' | 'm')));
+
+            if is_enter {
+                execute!(stdout, Print("\r\n"))?;
+                return Ok(Some(input.clone()));
+            }
+
+            if ctrl {
                 match key.code {
                     KeyCode::Char('c') => {
                         execute!(stdout, Print("\r\n"))?;
@@ -247,10 +258,6 @@ fn process_event(
             let input_len = input.chars().count();
 
             match key.code {
-                KeyCode::Enter => {
-                    execute!(stdout, Print("\r\n"))?;
-                    return Ok(Some(input.clone()));
-                }
                 KeyCode::Left => {
                     if *cursor_pos > 0 {
                         *cursor_pos -= 1;
@@ -320,11 +327,6 @@ fn process_event(
                     }
                 }
                 KeyCode::Char(c) => {
-                    // Si VS Code inyecta \n o \r como Char en vez de KeyCode::Enter
-                    if c == '\n' || c == '\r' {
-                        execute!(stdout, Print("\r\n"))?;
-                        return Ok(Some(input.clone()));
-                    }
                     let byte_idx = char_to_byte_idx(input, *cursor_pos);
                     input.insert(byte_idx, c);
                     *cursor_pos += 1;
