@@ -82,6 +82,16 @@ fn git_branch() -> Option<String> {
     }
 }
 
+fn normalize_bash_path(arg: &str) -> PathBuf {
+    let bytes = arg.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[2] == b'/' && bytes[1].is_ascii_alphabetic() {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        let rest = arg[2..].replace('/', "\\");
+        return PathBuf::from(format!("{drive}:{rest}"));
+    }
+    PathBuf::from(arg)
+}
+
 fn active_venv(venv_dir: Option<&Path>) -> Option<String> {
     if let Some(dir) = venv_dir {
         if let Some(name) = dir.file_name() {
@@ -98,10 +108,11 @@ fn active_venv(venv_dir: Option<&Path>) -> Option<String> {
         }
     }
 
-    if let Ok(conda) = env::var("CONDA_DEFAULT_ENV") {
-        let trimmed = conda.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+    if let Ok(cwd) = env::current_dir() {
+        for candidate in [".venv", "venv"] {
+            if cwd.join(candidate).is_dir() {
+                return Some(candidate.to_string());
+            }
         }
     }
 
@@ -340,9 +351,10 @@ fn handle_cd(arg: &str) {
 }
 
 fn resolve_venv_from_activate(arg: &str) -> Option<(PathBuf, PathBuf)> {
-    let script_path = Path::new(arg);
+    let clean_arg = arg.trim_matches('"').trim_matches('\'');
+    let script_path = normalize_bash_path(clean_arg);
     let full_script = if script_path.is_absolute() {
-        script_path.to_path_buf()
+        script_path
     } else {
         env::current_dir().ok()?.join(script_path)
     };
