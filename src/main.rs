@@ -83,9 +83,23 @@ fn git_branch() -> Option<String> {
 }
 
 fn current_prompt() -> String {
+    let home = env::var("USERPROFILE")
+        .or_else(|_| env::var("HOME"))
+        .unwrap_or_default()
+        .replace('\\', "/");
+
     let cwd = env::current_dir()
         .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .map(|p| {
+            let p_str = p.to_string_lossy().replace('\\', "/");
+            if !home.is_empty() && p_str.eq_ignore_ascii_case(&home) {
+                "~".to_string()
+            } else {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "~".to_string())
+            }
+        })
         .unwrap_or_else(|| "~".to_string());
 
     let branch = match git_branch() {
