@@ -140,7 +140,7 @@ fn current_prompt(venv_dir: Option<&Path>) -> String {
         .unwrap_or_else(|| "~".to_string());
 
     let branch = match git_branch() {
-        Some(b) => format!(" \x1b[34mgit:(\x1b[31m{b}\x1b[34m)\x1b[0m"),
+        Some(b) => format!(" \x1b[34m(\x1b[31m{b}\x1b[34m)\x1b[0m"),
         None => String::new(),
     };
 
