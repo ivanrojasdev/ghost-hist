@@ -110,12 +110,23 @@ fn current_prompt() -> String {
     format!("\x1b[32m➜\x1b[0m  \x1b[36m{cwd}\x1b[0m{branch} ")
 }
 
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(idx, _)| idx)
+        .unwrap_or(s.len())
+}
+
 fn render(
     stdout: &mut io::Stdout,
     prompt: &str,
     input: &str,
+    cursor_pos: usize,
     suggestion: Option<&str>,
 ) -> io::Result<()> {
+    let input_len = input.chars().count();
+    let mut move_left = input_len.saturating_sub(cursor_pos);
+
     execute!(
         stdout,
         cursor::MoveToColumn(0),
@@ -126,13 +137,18 @@ fn render(
 
     if let Some(full) = suggestion {
         let ghost = &full[input.len()..];
+        let ghost_len = ghost.chars().count();
+        move_left += ghost_len;
         execute!(
             stdout,
             SetForegroundColor(Color::DarkGrey),
             Print(ghost),
             ResetColor,
-            cursor::MoveLeft(ghost.chars().count() as u16),
         )?;
+    }
+
+    if move_left > 0 {
+        execute!(stdout, cursor::MoveLeft(move_left as u16))?;
     }
 
     stdout.flush()
@@ -140,13 +156,14 @@ fn render(
 
 fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     let mut input = String::new();
+    let mut cursor_pos: usize = 0;
     let mut hist_idx: Option<usize> = None;
     let mut stdout = io::stdout();
 
     terminal::enable_raw_mode()?;
 
     let result = (|| -> io::Result<String> {
-        render(&mut stdout, prompt, &input, None)?;
+        render(&mut stdout, prompt, &input, cursor_pos, None)?;
 
         loop {
             if let Event::Key(key) = event::read()? {
@@ -167,20 +184,56 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                     }
                 }
 
+                let input_len = input.chars().count();
+
                 match key.code {
                     KeyCode::Enter => {
                         execute!(stdout, Print("\r\n"))?;
                         return Ok(input);
                     }
-                    KeyCode::Tab | KeyCode::Right => {
-                        if let Some(full) = find_suggestion(history, &input) {
+                    KeyCode::Left => {
+                        if cursor_pos > 0 {
+                            cursor_pos -= 1;
+                        }
+                    }
+                    KeyCode::Right => {
+                        if cursor_pos < input_len {
+                            cursor_pos += 1;
+                        } else if let Some(full) = find_suggestion(history, &input) {
                             input = full.to_string();
+                            cursor_pos = input.chars().count();
                             hist_idx = None;
                         }
                     }
+                    KeyCode::Tab => {
+                        if let Some(full) = find_suggestion(history, &input) {
+                            input = full.to_string();
+                            cursor_pos = input.chars().count();
+                            hist_idx = None;
+                        }
+                    }
+                    KeyCode::Home => {
+                        cursor_pos = 0;
+                    }
+                    KeyCode::End => {
+                        cursor_pos = input_len;
+                    }
                     KeyCode::Backspace => {
-                        input.pop();
-                        hist_idx = None;
+                        if cursor_pos > 0 {
+                            let start = char_to_byte_idx(&input, cursor_pos - 1);
+                            let end = char_to_byte_idx(&input, cursor_pos);
+                            input.replace_range(start..end, "");
+                            cursor_pos -= 1;
+                            hist_idx = None;
+                        }
+                    }
+                    KeyCode::Delete => {
+                        if cursor_pos < input_len {
+                            let start = char_to_byte_idx(&input, cursor_pos);
+                            let end = char_to_byte_idx(&input, cursor_pos + 1);
+                            input.replace_range(start..end, "");
+                            hist_idx = None;
+                        }
                     }
                     KeyCode::Up => {
                         if !history.is_empty() {
@@ -191,6 +244,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                             };
                             hist_idx = Some(next);
                             input = history[next].clone();
+                            cursor_pos = input.chars().count();
                         }
                     }
                     KeyCode::Down => {
@@ -202,17 +256,25 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                                 hist_idx = Some(i - 1);
                                 input = history[i - 1].clone();
                             }
+                            cursor_pos = input.chars().count();
                         }
                     }
                     KeyCode::Char(c) => {
-                        input.push(c);
+                        let byte_idx = char_to_byte_idx(&input, cursor_pos);
+                        input.insert(byte_idx, c);
+                        cursor_pos += 1;
                         hist_idx = None;
                     }
                     _ => {}
                 }
 
-                let suggestion = find_suggestion(history, &input);
-                render(&mut stdout, prompt, &input, suggestion)?;
+                let suggestion = if cursor_pos == input.chars().count() {
+                    find_suggestion(history, &input)
+                } else {
+                    None
+                };
+
+                render(&mut stdout, prompt, &input, cursor_pos, suggestion)?;
             }
         }
     })();
