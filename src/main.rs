@@ -12,6 +12,7 @@ use std::{
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{self, Command},
+    time::Duration,
 };
 
 fn history_path() -> PathBuf {
@@ -200,6 +201,144 @@ fn render(
     stdout.flush()
 }
 
+/// Procesa un único evento de teclado/paste. Devuelve Some(comando) si se presionó Enter o Ctrl+C.
+fn process_event(
+    ev: Event,
+    history: &[String],
+    input: &mut String,
+    cursor_pos: &mut usize,
+    hist_idx: &mut Option<usize>,
+    stdout: &mut io::Stdout,
+) -> io::Result<Option<String>> {
+    match ev {
+        Event::Paste(text) => {
+            let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+            let has_newline = cleaned.contains('\n');
+            let first_line = cleaned.lines().next().unwrap_or("");
+            for c in first_line.chars() {
+                let byte_idx = char_to_byte_idx(input, *cursor_pos);
+                input.insert(byte_idx, c);
+                *cursor_pos += 1;
+            }
+            *hist_idx = None;
+            if has_newline {
+                execute!(stdout, Print("\r\n"))?;
+                return Ok(Some(input.clone()));
+            }
+        }
+        Event::Key(key) => {
+            if key.kind != KeyEventKind::Press {
+                return Ok(None);
+            }
+
+            if key.modifiers.contains(KeyModifiers::CONTROL) {
+                match key.code {
+                    KeyCode::Char('c') => {
+                        execute!(stdout, Print("\r\n"))?;
+                        return Ok(Some(String::new()));
+                    }
+                    KeyCode::Char('d') => {
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
+            }
+
+            let input_len = input.chars().count();
+
+            match key.code {
+                KeyCode::Enter => {
+                    execute!(stdout, Print("\r\n"))?;
+                    return Ok(Some(input.clone()));
+                }
+                KeyCode::Left => {
+                    if *cursor_pos > 0 {
+                        *cursor_pos -= 1;
+                    }
+                }
+                KeyCode::Right => {
+                    if *cursor_pos < input_len {
+                        *cursor_pos += 1;
+                    } else if let Some(full) = find_suggestion(history, input) {
+                        *input = full.to_string();
+                        *cursor_pos = input.chars().count();
+                        *hist_idx = None;
+                    }
+                }
+                KeyCode::Tab => {
+                    if let Some(full) = find_suggestion(history, input) {
+                        *input = full.to_string();
+                        *cursor_pos = input.chars().count();
+                        *hist_idx = None;
+                    }
+                }
+                KeyCode::Home => {
+                    *cursor_pos = 0;
+                }
+                KeyCode::End => {
+                    *cursor_pos = input_len;
+                }
+                KeyCode::Backspace => {
+                    if *cursor_pos > 0 {
+                        let start = char_to_byte_idx(input, *cursor_pos - 1);
+                        let end = char_to_byte_idx(input, *cursor_pos);
+                        input.replace_range(start..end, "");
+                        *cursor_pos -= 1;
+                        *hist_idx = None;
+                    }
+                }
+                KeyCode::Delete => {
+                    if *cursor_pos < input_len {
+                        let start = char_to_byte_idx(input, *cursor_pos);
+                        let end = char_to_byte_idx(input, *cursor_pos + 1);
+                        input.replace_range(start..end, "");
+                        *hist_idx = None;
+                    }
+                }
+                KeyCode::Up => {
+                    if !history.is_empty() {
+                        let next = match *hist_idx {
+                            None => 0,
+                            Some(i) if i + 1 < history.len() => i + 1,
+                            Some(i) => i,
+                        };
+                        *hist_idx = Some(next);
+                        *input = history[next].clone();
+                        *cursor_pos = input.chars().count();
+                    }
+                }
+                KeyCode::Down => {
+                    if let Some(i) = *hist_idx {
+                        if i == 0 {
+                            *hist_idx = None;
+                            input.clear();
+                        } else {
+                            *hist_idx = Some(i - 1);
+                            *input = history[i - 1].clone();
+                        }
+                        *cursor_pos = input.chars().count();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    // Si VS Code inyecta \n o \r como Char en vez de KeyCode::Enter
+                    if c == '\n' || c == '\r' {
+                        execute!(stdout, Print("\r\n"))?;
+                        return Ok(Some(input.clone()));
+                    }
+                    let byte_idx = char_to_byte_idx(input, *cursor_pos);
+                    input.insert(byte_idx, c);
+                    *cursor_pos += 1;
+                    *hist_idx = None;
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+
+    Ok(None)
+}
+
 fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     let mut input = String::new();
     let mut cursor_pos: usize = 0;
@@ -212,116 +351,42 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
         render(&mut stdout, prompt, &input, cursor_pos, None)?;
 
         loop {
-            if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Press {
-                    continue;
-                }
-
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    match key.code {
-                        KeyCode::Char('c') => {
-                            execute!(stdout, Print("\r\n"))?;
-                            return Ok(String::new());
-                        }
-                        KeyCode::Char('d') => {
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-
-                let input_len = input.chars().count();
-
-                match key.code {
-                    KeyCode::Enter => {
-                        execute!(stdout, Print("\r\n"))?;
-                        return Ok(input);
-                    }
-                    KeyCode::Left => {
-                        if cursor_pos > 0 {
-                            cursor_pos -= 1;
-                        }
-                    }
-                    KeyCode::Right => {
-                        if cursor_pos < input_len {
-                            cursor_pos += 1;
-                        } else if let Some(full) = find_suggestion(history, &input) {
-                            input = full.to_string();
-                            cursor_pos = input.chars().count();
-                            hist_idx = None;
-                        }
-                    }
-                    KeyCode::Tab => {
-                        if let Some(full) = find_suggestion(history, &input) {
-                            input = full.to_string();
-                            cursor_pos = input.chars().count();
-                            hist_idx = None;
-                        }
-                    }
-                    KeyCode::Home => {
-                        cursor_pos = 0;
-                    }
-                    KeyCode::End => {
-                        cursor_pos = input_len;
-                    }
-                    KeyCode::Backspace => {
-                        if cursor_pos > 0 {
-                            let start = char_to_byte_idx(&input, cursor_pos - 1);
-                            let end = char_to_byte_idx(&input, cursor_pos);
-                            input.replace_range(start..end, "");
-                            cursor_pos -= 1;
-                            hist_idx = None;
-                        }
-                    }
-                    KeyCode::Delete => {
-                        if cursor_pos < input_len {
-                            let start = char_to_byte_idx(&input, cursor_pos);
-                            let end = char_to_byte_idx(&input, cursor_pos + 1);
-                            input.replace_range(start..end, "");
-                            hist_idx = None;
-                        }
-                    }
-                    KeyCode::Up => {
-                        if !history.is_empty() {
-                            let next = match hist_idx {
-                                None => 0,
-                                Some(i) if i + 1 < history.len() => i + 1,
-                                Some(i) => i,
-                            };
-                            hist_idx = Some(next);
-                            input = history[next].clone();
-                            cursor_pos = input.chars().count();
-                        }
-                    }
-                    KeyCode::Down => {
-                        if let Some(i) = hist_idx {
-                            if i == 0 {
-                                hist_idx = None;
-                                input.clear();
-                            } else {
-                                hist_idx = Some(i - 1);
-                                input = history[i - 1].clone();
-                            }
-                            cursor_pos = input.chars().count();
-                        }
-                    }
-                    KeyCode::Char(c) => {
-                        let byte_idx = char_to_byte_idx(&input, cursor_pos);
-                        input.insert(byte_idx, c);
-                        cursor_pos += 1;
-                        hist_idx = None;
-                    }
-                    _ => {}
-                }
-
-                let suggestion = if cursor_pos == input.chars().count() {
-                    find_suggestion(history, &input)
-                } else {
-                    None
-                };
-
-                render(&mut stdout, prompt, &input, cursor_pos, suggestion)?;
+            // Espera el primer evento
+            let first = event::read()?;
+            if let Some(cmd) = process_event(
+                first,
+                history,
+                &mut input,
+                &mut cursor_pos,
+                &mut hist_idx,
+                &mut stdout,
+            )? {
+                return Ok(cmd);
             }
+
+            // Drena todos los eventos que hayan llegado en ráfaga (ej. VS Code "Run" o Ctrl+V)
+            // antes de volver a renderizar la línea.
+            while event::poll(Duration::ZERO)? {
+                let next = event::read()?;
+                if let Some(cmd) = process_event(
+                    next,
+                    history,
+                    &mut input,
+                    &mut cursor_pos,
+                    &mut hist_idx,
+                    &mut stdout,
+                )? {
+                    return Ok(cmd);
+                }
+            }
+
+            let suggestion = if cursor_pos == input.chars().count() {
+                find_suggestion(history, &input)
+            } else {
+                None
+            };
+
+            render(&mut stdout, prompt, &input, cursor_pos, suggestion)?;
         }
     })();
 
@@ -391,15 +456,12 @@ fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) {
 }
 
 fn main() -> io::Result<()> {
-    // 1. Si se invocó con argumentos (ej. -c "comando"), delegar directamente a bash
     let args: Vec<String> = env::args().skip(1).collect();
     if !args.is_empty() {
         let status = Command::new("bash").args(&args).status()?;
         process::exit(status.code().unwrap_or(1));
     }
 
-    // 2. Si stdin o stdout no son una terminal interactiva (pipes, redirecciones, scripts),
-    //    delegar la entrada completa a bash sin activar raw mode.
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         let mut script = String::new();
         io::stdin().read_to_string(&mut script)?;
