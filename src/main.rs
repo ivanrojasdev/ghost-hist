@@ -129,6 +129,7 @@ fn render(
 
     execute!(
         stdout,
+        cursor::Hide,
         cursor::MoveToColumn(0),
         terminal::Clear(ClearType::CurrentLine),
         Print(prompt),
@@ -151,6 +152,7 @@ fn render(
         execute!(stdout, cursor::MoveLeft(move_left as u16))?;
     }
 
+    execute!(stdout, cursor::Show)?;
     stdout.flush()
 }
 
@@ -279,6 +281,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
         }
     })();
 
+    let _ = execute!(stdout, cursor::Show);
     terminal::disable_raw_mode()?;
     result
 }
