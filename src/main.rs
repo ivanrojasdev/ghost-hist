@@ -9,7 +9,7 @@ use std::{
     collections::HashSet,
     env,
     fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{self, Command},
 };
@@ -391,6 +391,22 @@ fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) {
 }
 
 fn main() -> io::Result<()> {
+    // 1. Si se invocó con argumentos (ej. -c "comando"), delegar directamente a bash
+    let args: Vec<String> = env::args().skip(1).collect();
+    if !args.is_empty() {
+        let status = Command::new("bash").args(&args).status()?;
+        process::exit(status.code().unwrap_or(1));
+    }
+
+    // 2. Si stdin o stdout no son una terminal interactiva (pipes, redirecciones, scripts),
+    //    delegar la entrada completa a bash sin activar raw mode.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        let mut script = String::new();
+        io::stdin().read_to_string(&mut script)?;
+        let status = Command::new("bash").args(["-c", &script]).status()?;
+        process::exit(status.code().unwrap_or(1));
+    }
+
     let mut history = load_history();
     let mut venv_state: Option<(PathBuf, PathBuf)> = None;
 
