@@ -82,7 +82,13 @@ fn git_branch() -> Option<String> {
     }
 }
 
-fn active_venv() -> Option<String> {
+fn active_venv(venv_dir: Option<&Path>) -> Option<String> {
+    if let Some(dir) = venv_dir {
+        if let Some(name) = dir.file_name() {
+            return Some(name.to_string_lossy().into_owned());
+        }
+    }
+
     if let Ok(venv) = env::var("VIRTUAL_ENV") {
         let trimmed = venv.trim();
         if !trimmed.is_empty() {
@@ -102,7 +108,7 @@ fn active_venv() -> Option<String> {
     None
 }
 
-fn current_prompt() -> String {
+fn current_prompt(venv_dir: Option<&Path>) -> String {
     let home = env::var("USERPROFILE")
         .or_else(|_| env::var("HOME"))
         .unwrap_or_default()
@@ -127,7 +133,7 @@ fn current_prompt() -> String {
         None => String::new(),
     };
 
-    let venv = match active_venv() {
+    let venv = match active_venv(venv_dir) {
         Some(v) => format!("\x1b[33m({v})\x1b[0m "),
         None => String::new(),
     };
@@ -333,39 +339,50 @@ fn handle_cd(arg: &str) {
     }
 }
 
-fn handle_activate(arg: &str) {
+fn resolve_venv_from_activate(arg: &str) -> Option<(PathBuf, PathBuf)> {
     let script_path = Path::new(arg);
     let full_script = if script_path.is_absolute() {
         script_path.to_path_buf()
     } else {
-        match env::current_dir() {
-            Ok(cwd) => cwd.join(script_path),
-            Err(_) => script_path.to_path_buf(),
-        }
+        env::current_dir().ok()?.join(script_path)
     };
 
-    // En Windows/Git Bash suele ser .venv/Scripts/activate (o bin/activate)
-    if let Some(bin_dir) = full_script.parent() {
-        if let Some(venv_dir) = bin_dir.parent() {
-            if venv_dir.exists() {
-                env::set_var("VIRTUAL_ENV", venv_dir);
-                if let Ok(path) = env::var("PATH") {
-                    let new_path = format!("{};{path}", bin_dir.to_string_lossy());
-                    env::set_var("PATH", new_path);
-                }
-                return;
+    let bin_dir = full_script.parent()?;
+    let venv_dir = bin_dir.parent()?;
+    if venv_dir.exists() {
+        Some((venv_dir.to_path_buf(), bin_dir.to_path_buf()))
+    } else {
+        None
+    }
+}
+
+fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) {
+    let mut command = Command::new("bash");
+    command.args(["-c", cmd]);
+
+    if let Some((venv_dir, bin_dir)) = venv_state {
+        command.env("VIRTUAL_ENV", venv_dir);
+        if let Some(current_path) = env::var_os("PATH") {
+            let mut paths = vec![bin_dir.clone()];
+            paths.extend(env::split_paths(&current_path));
+            if let Ok(new_path) = env::join_paths(paths) {
+                command.env("PATH", new_path);
             }
         }
     }
 
-    eprintln!("activate: no se encontró el entorno virtual en {arg}");
+    if let Err(err) = command.status() {
+        eprintln!("ghost-hist: {err}");
+    }
 }
 
 fn main() -> io::Result<()> {
     let mut history = load_history();
+    let mut venv_state: Option<(PathBuf, PathBuf)> = None;
 
     loop {
-        let prompt = current_prompt();
+        let current_venv = venv_state.as_ref().map(|(v, _)| v.as_path());
+        let prompt = current_prompt(current_venv);
         let cmd = read_line(&history, &prompt)?;
 
         let trimmed = cmd.trim();
@@ -383,22 +400,22 @@ fn main() -> io::Result<()> {
         } else if let Some(arg) = trimmed.strip_prefix("cd ") {
             handle_cd(arg.trim());
         } else if trimmed == "deactivate" {
-            env::remove_var("VIRTUAL_ENV");
-        } else if let Some(rest) = trimmed.strip_prefix("source ") {
-            let arg = rest.trim();
+            venv_state = None;
+        } else if let Some(arg) = trimmed
+            .strip_prefix("source ")
+            .or_else(|| trimmed.strip_prefix(". "))
+            .map(str::trim)
+        {
             if arg.ends_with("/activate") || arg.ends_with("\\activate") {
-                handle_activate(arg);
-            } else {
-                let status = Command::new("bash").args(["-c", trimmed]).status();
-                if let Err(err) = status {
-                    eprintln!("ghost-hist: {err}");
+                match resolve_venv_from_activate(arg) {
+                    Some(state) => venv_state = Some(state),
+                    None => eprintln!("activate: no se encontró el entorno virtual en {arg}"),
                 }
+            } else {
+                run_bash(trimmed, &venv_state);
             }
         } else {
-            let status = Command::new("bash").args(["-c", trimmed]).status();
-            if let Err(err) = status {
-                eprintln!("ghost-hist: {err}");
-            }
+            run_bash(trimmed, &venv_state);
         }
     }
 }
