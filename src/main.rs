@@ -10,7 +10,7 @@ use std::{
     env,
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{self, Command},
 };
 
@@ -82,6 +82,26 @@ fn git_branch() -> Option<String> {
     }
 }
 
+fn active_venv() -> Option<String> {
+    if let Ok(venv) = env::var("VIRTUAL_ENV") {
+        let trimmed = venv.trim();
+        if !trimmed.is_empty() {
+            if let Some(name) = Path::new(trimmed).file_name() {
+                return Some(name.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    if let Ok(conda) = env::var("CONDA_DEFAULT_ENV") {
+        let trimmed = conda.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    None
+}
+
 fn current_prompt() -> String {
     let home = env::var("USERPROFILE")
         .or_else(|_| env::var("HOME"))
@@ -107,7 +127,12 @@ fn current_prompt() -> String {
         None => String::new(),
     };
 
-    format!("\x1b[38;2;255;170;210m❯\x1b[0m \x1b[36m{cwd}\x1b[0m{branch} ")
+    let venv = match active_venv() {
+        Some(v) => format!("\x1b[33m({v})\x1b[0m "),
+        None => String::new(),
+    };
+
+    format!("{venv}\x1b[38;2;255;170;210m❯\x1b[0m \x1b[36m{cwd}\x1b[0m{branch} ")
 }
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -308,6 +333,34 @@ fn handle_cd(arg: &str) {
     }
 }
 
+fn handle_activate(arg: &str) {
+    let script_path = Path::new(arg);
+    let full_script = if script_path.is_absolute() {
+        script_path.to_path_buf()
+    } else {
+        match env::current_dir() {
+            Ok(cwd) => cwd.join(script_path),
+            Err(_) => script_path.to_path_buf(),
+        }
+    };
+
+    // En Windows/Git Bash suele ser .venv/Scripts/activate (o bin/activate)
+    if let Some(bin_dir) = full_script.parent() {
+        if let Some(venv_dir) = bin_dir.parent() {
+            if venv_dir.exists() {
+                env::set_var("VIRTUAL_ENV", venv_dir);
+                if let Ok(path) = env::var("PATH") {
+                    let new_path = format!("{};{path}", bin_dir.to_string_lossy());
+                    env::set_var("PATH", new_path);
+                }
+                return;
+            }
+        }
+    }
+
+    eprintln!("activate: no se encontró el entorno virtual en {arg}");
+}
+
 fn main() -> io::Result<()> {
     let mut history = load_history();
 
@@ -329,6 +382,18 @@ fn main() -> io::Result<()> {
             handle_cd("");
         } else if let Some(arg) = trimmed.strip_prefix("cd ") {
             handle_cd(arg.trim());
+        } else if trimmed == "deactivate" {
+            env::remove_var("VIRTUAL_ENV");
+        } else if let Some(rest) = trimmed.strip_prefix("source ") {
+            let arg = rest.trim();
+            if arg.ends_with("/activate") || arg.ends_with("\\activate") {
+                handle_activate(arg);
+            } else {
+                let status = Command::new("bash").args(["-c", trimmed]).status();
+                if let Err(err) = status {
+                    eprintln!("ghost-hist: {err}");
+                }
+            }
         } else {
             let status = Command::new("bash").args(["-c", trimmed]).status();
             if let Err(err) = status {
