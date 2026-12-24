@@ -14,7 +14,7 @@ Se ejecuta de forma permanente al abrir Git Bash (sin atajos de teclado) y reemp
 Clona el repositorio y ejecuta el script de instalación:
 
 ```bash
-git clone [https://github.com/ivanrojasdev/ghost-hist.git](https://github.com/ivanrojasdev/ghost-hist.git)
+git clone https://github.com/ivanrojasdev/ghost-hist.git
 cd ghost-hist
 ./install.sh
 ```
