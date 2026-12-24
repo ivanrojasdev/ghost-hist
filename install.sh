@@ -11,12 +11,14 @@ cargo build --release
 
 echo "2) Instalando binario en $BIN_DIR..."
 mkdir -p "$BIN_DIR"
-# Por si está en ejecución, evitar error de archivo bloqueado en Windows
-taskkill //F //IM ghost-hist.exe >/dev/null 2>&1 || true
+# Windows permite renombrar un .exe en uso, así no hay que cerrar la terminal actual
+rm -f "$BIN_DIR"/ghost-hist.old*.exe 2>/dev/null || true
+if [[ -f "$BIN_DIR/ghost-hist.exe" ]]; then
+  mv "$BIN_DIR/ghost-hist.exe" "$BIN_DIR/ghost-hist.old.$$.exe"
+fi
 cp target/release/ghost-hist.exe "$BIN_DIR/ghost-hist.exe"
 
 echo "3) Configurando $BASHRC..."
-# Si ya existía una versión anterior del bloque, la eliminamos para actualizarla limpia
 if grep -qF "$START_MARKER" "$BASHRC" 2>/dev/null; then
   sed -i "/$START_MARKER/,/$END_MARKER/d" "$BASHRC"
 fi

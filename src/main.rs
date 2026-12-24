@@ -210,6 +210,15 @@ fn process_event(
     hist_idx: &mut Option<usize>,
     stdout: &mut io::Stdout,
 ) -> io::Result<Option<String>> {
+    // TEMPORAL: registra cada evento en ~/ghost-hist.log
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(history_path().with_file_name("ghost-hist.log"))
+    {
+        let _ = writeln!(f, "{ev:?}");
+    }
+
     match ev {
         Event::Paste(text) => {
             let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
