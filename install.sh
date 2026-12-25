@@ -21,8 +21,10 @@ cp target/release/ghost-hist.exe "$BIN_DIR/ghost-hist.exe"
 echo "3) Configurando el arranque automático..."
 cat > "$CONFIG" <<'EOF'
 export PATH="$HOME/.local/bin:$PATH"
-if [[ $- == *i* && -z "${GHOST_HIST_ACTIVE:-}" && -t 0 ]]; then
-  export GHOST_HIST_ACTIVE=1
+# Sin variables exportadas: VS Code las heredaría al abrirlo con "code ."
+# y no arrancaría ghost-hist. No hay bucle porque ghost-hist usa "bash -c",
+# que no es interactivo.
+if [[ $- == *i* && -t 0 ]]; then
   trap ':' INT            # Ctrl+C no cierra este bash
   ghost-hist.exe && exit  # "exit" cierra la terminal
   trap - INT              # si ghost-hist falla, queda Git Bash normal
