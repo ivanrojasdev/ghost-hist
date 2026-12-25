@@ -120,24 +120,40 @@ fn active_venv(venv_dir: Option<&Path>) -> Option<String> {
     None
 }
 
+/// Nombre de la carpeta que muestra el prompt.
+/// En la unidad C (y en la carpeta personal) se usa "~"; en las demás, la ruta con la unidad.
+fn folder_label(path: &str, home: &str) -> String {
+    let path = path.replace('/', "\\");
+    let home = home.replace('/', "\\");
+    if !home.is_empty() && path.eq_ignore_ascii_case(&home) {
+        return "~".to_string();
+    }
+
+    let bytes = path.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+
+    // Unidades distintas de C: D:\, D:\Rust\proyecto, etc.
+    if has_drive && !bytes[0].eq_ignore_ascii_case(&b'c') {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        let rest = path[2..].trim_matches('\\');
+        return format!("{drive}:\\{rest}");
+    }
+
+    let rest = if has_drive { &path[2..] } else { path.as_str() };
+    match rest.trim_end_matches('\\').rsplit('\\').next() {
+        Some(name) if !name.is_empty() => name.to_string(),
+        _ => "~".to_string(),
+    }
+}
+
 fn current_prompt(venv_dir: Option<&Path>) -> String {
     let home = env::var("USERPROFILE")
         .or_else(|_| env::var("HOME"))
-        .unwrap_or_default()
-        .replace('\\', "/");
+        .unwrap_or_default();
 
     let cwd = env::current_dir()
         .ok()
-        .map(|p| {
-            let p_str = p.to_string_lossy().replace('\\', "/");
-            if !home.is_empty() && p_str.eq_ignore_ascii_case(&home) {
-                "~".to_string()
-            } else {
-                p.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "~".to_string())
-            }
-        })
+        .map(|p| folder_label(&p.to_string_lossy(), &home))
         .unwrap_or_else(|| "~".to_string());
 
     let branch = match git_branch() {
@@ -474,6 +490,22 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     result
 }
 
+/// Convierte "D:", "/d" y "/d/carpeta" en rutas que Windows entiende.
+fn cd_path(target: &str) -> PathBuf {
+    let bytes = target.as_bytes();
+    if cfg!(windows) {
+        if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(format!("{target}\\"));
+        }
+        if bytes.len() == 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+            let drive = (bytes[1] as char).to_ascii_uppercase();
+            return PathBuf::from(format!("{drive}:\\"));
+        }
+        return normalize_bash_path(target);
+    }
+    PathBuf::from(target)
+}
+
 fn handle_cd(arg: &str) {
     let target = if arg.is_empty() || arg == "~" {
         env::var("HOME")
@@ -491,7 +523,7 @@ fn handle_cd(arg: &str) {
         arg.to_string()
     };
 
-    if let Err(err) = env::set_current_dir(&target) {
+    if let Err(err) = env::set_current_dir(cd_path(&target)) {
         eprintln!("cd: {target}: {err}");
     }
 }
