@@ -15,10 +15,15 @@ use std::{
     time::Duration,
 };
 
+/// ¿Estamos dentro de la terminal de VS Code?
+fn in_vscode() -> bool {
+    env::var("TERM_PROGRAM").is_ok_and(|t| t == "vscode")
+}
+
 /// Aviso para la integración de shell de VS Code (OSC 633).
 /// Fuera de VS Code no se envía nada.
 fn vscode(mark: &str) -> String {
-    if env::var("TERM_PROGRAM").is_ok_and(|t| t == "vscode") {
+    if in_vscode() {
         format!("\x1b]633;{mark}\x07")
     } else {
         String::new()
@@ -428,6 +433,30 @@ fn visible_len(s: &str) -> usize {
     len
 }
 
+/// Columnas que ocupa un carácter escrito: los de control se ven como "^X" (2).
+fn cells(c: char) -> usize {
+    if c.is_ascii_control() { 2 } else { 1 }
+}
+
+/// Convierte los caracteres de control en "^X". Con `color`, los pinta de amarillo.
+fn show_controls(text: &str, color: bool) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_control() {
+            let letter = (c as u8 ^ 0x40) as char;
+            if color {
+                out.push_str(&format!("\x1b[33m^{letter}\x1b[0m"));
+            } else {
+                out.push('^');
+                out.push(letter);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Dibuja la línea, aunque ocupe varias filas.
 /// `cursor_offset` es la posición (contando el prompt) donde quedó el cursor la vez anterior.
 /// Con ella se calcula la fila según el ancho actual, aunque la ventana haya cambiado.
@@ -473,21 +502,21 @@ fn render(
         Print(prompt_start),
         Print(prompt),
         Print(prompt_end),
-        Print(input),
+        Print(show_controls(input, true)),
         SetForegroundColor(Color::DarkGrey),
-        Print(ghost),
+        Print(show_controls(ghost, false)),
         ResetColor,
     )?;
 
     let prompt_len = visible_len(prompt);
-    let total = prompt_len + input.chars().count() + ghost.chars().count();
+    let total = prompt_len + input.chars().chain(ghost.chars()).map(cells).sum::<usize>();
     // Si el texto llena justo la fila, forzamos el salto para que las cuentas cuadren
     if total % width == 0 {
         execute!(stdout, Print("\r\n"))?;
     }
 
     let end_row = total / width;
-    let target = prompt_len + cursor_pos;
+    let target = prompt_len + input.chars().take(cursor_pos).map(cells).sum::<usize>();
     let row = target / width;
 
     if end_row > row {
@@ -502,14 +531,20 @@ fn render(
     stdout.flush()
 }
 
-/// Procesa un único evento de teclado/paste. Devuelve Some(comando) si se presionó Enter o Ctrl+C.
+/// Lo que se hace al terminar de escribir una línea.
+enum Action {
+    Run(String), // Enter: ejecutar
+    Cancel,      // Ctrl+C: mostrar ^C y descartar
+}
+
+/// Procesa un único evento de teclado/paste. Devuelve una acción con Enter o Ctrl+C.
 fn process_event(
     ev: Event,
     history: &[String],
     input: &mut String,
     cursor_pos: &mut usize,
     hist_idx: &mut Option<usize>,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<Action>> {
     match ev {
         Event::Paste(text) => {
             let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -522,33 +557,40 @@ fn process_event(
             }
             *hist_idx = None;
             if has_newline {
-                return Ok(Some(input.clone()));
+                return Ok(Some(Action::Run(input.clone())));
             }
         }
-        Event::Key(key) => {
+        Event::Key(mut key) => {
             if key.kind != KeyEventKind::Press {
                 return Ok(None);
             }
 
-            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            // AltGr llega como Ctrl+Alt (sirve para @, [, ], etc.): no cuenta como Ctrl
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT);
 
-            // Enter puede llegar como Enter, '\n', '\r', Ctrl+J (LF) o Ctrl+M (CR)
-            let is_enter = matches!(key.code, KeyCode::Enter | KeyCode::Char('\n' | '\r'))
-                || (ctrl && matches!(key.code, KeyCode::Char('j' | 'm')));
+            // Ctrl+J y Ctrl+M solo valen como Enter en VS Code o con su botón Run
+            let ctrl_enter = ctrl
+                && matches!(key.code, KeyCode::Char('j' | 'm'))
+                && (in_vscode() || is_python_run(input));
+
+            let is_enter =
+                matches!(key.code, KeyCode::Enter | KeyCode::Char('\n' | '\r')) || ctrl_enter;
 
             if is_enter {
-                return Ok(Some(input.clone()));
+                return Ok(Some(Action::Run(input.clone())));
             }
 
             if ctrl {
-                match key.code {
-                    KeyCode::Char('c') => {
-                        return Ok(Some(String::new()));
+                if let KeyCode::Char(c) = key.code {
+                    if c.eq_ignore_ascii_case(&'c') {
+                        return Ok(Some(Action::Cancel));
                     }
-                    KeyCode::Char('d') => {
-                        return Ok(None);
+                    // Ctrl+A = 1, Ctrl+B = 2 ... Ctrl+Z = 26
+                    if c.is_ascii_alphabetic() {
+                        let code = c.to_ascii_lowercase() as u8 - b'a' + 1;
+                        key.code = KeyCode::Char(code as char);
                     }
-                    _ => {}
                 }
             }
 
@@ -656,6 +698,7 @@ fn is_python_run(input: &str) -> bool {
     input.contains("python") && line.ends_with(".py")
 }
 
+/// Lee una línea. Con Ctrl+C devuelve un texto vacío.
 fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     let mut input = String::new();
     let mut cursor_pos: usize = 0;
@@ -678,14 +721,14 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             &mut cursor_offset,
         )?;
 
-        let cmd = 'leer: loop {
+        let action = 'leer: loop {
             // Espera el primer evento
             let first = event::read()?;
             count_press_only(&first, &mut press_only);
-            if let Some(cmd) =
+            if let Some(action) =
                 process_event(first, history, &mut input, &mut cursor_pos, &mut hist_idx)?
             {
-                break 'leer cmd;
+                break 'leer action;
             }
 
             // Drena todos los eventos que hayan llegado en ráfaga (ej. VS Code "Run" o Ctrl+V)
@@ -693,17 +736,17 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             while event::poll(Duration::ZERO)? {
                 let next = event::read()?;
                 count_press_only(&next, &mut press_only);
-                if let Some(cmd) =
+                if let Some(action) =
                     process_event(next, history, &mut input, &mut cursor_pos, &mut hist_idx)?
                 {
-                    break 'leer cmd;
+                    break 'leer action;
                 }
             }
 
             // En ese caso el Enter se pierde: si no llega nada más, lo ejecutamos
             if press_only >= 5 && is_python_run(&input) && !event::poll(Duration::from_millis(300))?
             {
-                break 'leer input.clone();
+                break 'leer Action::Run(input.clone());
             }
 
             // Si no cambió el texto ni el cursor, no se redibuja nada
@@ -732,6 +775,19 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
         // Redibuja sin sugerencia, con el cursor al final, antes de ejecutar
         let end = input.chars().count();
         render(&mut stdout, prompt, &input, end, None, &mut cursor_offset)?;
+
+        let cmd = match action {
+            Action::Run(cmd) => cmd,
+            Action::Cancel => {
+                execute!(
+                    stdout,
+                    SetForegroundColor(Color::Red),
+                    Print("^C"),
+                    ResetColor
+                )?;
+                String::new()
+            }
+        };
         execute!(stdout, Print("\r\n"))?;
         Ok(cmd)
     })();
@@ -874,7 +930,8 @@ fn main() -> io::Result<()> {
         let prompt = current_prompt(current_venv);
         let cmd = read_line(&history, &prompt)?;
 
-        let trimmed = cmd.trim();
+        // No se usa trim(): borraría Ctrl+K y Ctrl+L, que cuentan como espacios
+        let trimmed = cmd.trim_matches([' ', '\t', '\r', '\n']);
         if trimmed.is_empty() {
             print!("{}", vscode("D"));
             continue;
@@ -883,7 +940,10 @@ fn main() -> io::Result<()> {
             process::exit(0);
         }
 
-        append_history(&mut history, trimmed);
+        // Las líneas con caracteres de control no se guardan en el historial
+        if !trimmed.chars().any(|c| c.is_ascii_control() && c != '\t') {
+            append_history(&mut history, trimmed);
+        }
 
         // Comando que se va a ejecutar
         let line = vscode(&format!("E;{}", vscode_escape(trimmed)));
