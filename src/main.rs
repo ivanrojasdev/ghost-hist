@@ -57,14 +57,231 @@ fn append_history(history: &mut Vec<String>, cmd: &str) {
     }
 }
 
-fn find_suggestion<'a>(history: &'a [String], input: &str) -> Option<&'a str> {
+/// Comandos cuyos argumentos son archivos o carpetas: solo se sugiere lo que existe.
+const PATH_COMMANDS: &[&str] = &[
+    "cd", "ls", "cat", "less", "head", "tail", "rm", "rmdir", "cp", "mv", "code", "vim", "nvim",
+    "nano", "source", ".", "start", "explorer", "python", "python3", "node", "bash", "sh", "stat",
+    "wc",
+];
+
+/// Caracteres que bash necesita con "\" delante cuando no hay comillas.
+const SPECIAL: &str = " ()&;'\"$`|<>*?[]{}!#";
+
+fn home_dir() -> String {
+    env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string())
+}
+
+fn expand_tilde(path: &str) -> String {
+    if path == "~" {
+        home_dir()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        PathBuf::from(home_dir())
+            .join(rest)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        path.to_string()
+    }
+}
+
+/// La última palabra de la línea, ya sin comillas ni escapes.
+#[derive(Default)]
+struct Word {
+    start: usize,            // dónde empieza en la línea
+    text: String,            // texto real
+    quote: Option<char>,     // comilla que sigue abierta
+    sep_raw: Option<usize>,  // posición en la línea después del último "/" o "\"
+    sep_text: usize,         // lo mismo, pero dentro de `text`
+    sep_quote: Option<char>, // comilla abierta en ese separador
+    command: String,         // comando al que pertenece (vacío si la palabra es el comando)
+}
+
+fn parse_line(input: &str) -> Word {
+    let mut w = Word::default();
+    let mut active = false;
+    let mut chars = input.char_indices().peekable();
+
+    while let Some((i, c)) = chars.next() {
+        let next = chars.peek().map(|&(_, n)| n);
+
+        if let Some(q) = w.quote {
+            if c == q {
+                w.quote = None;
+                continue;
+            }
+            if q == '"' && c == '\\' {
+                if let Some(n) = next.filter(|n| "\"\\$`".contains(*n)) {
+                    w.text.push(n);
+                    chars.next();
+                    continue;
+                }
+            }
+        } else if c == ' ' || "|;&<>".contains(c) {
+            if active && w.command.is_empty() {
+                w.command = w.text.clone();
+            }
+            if "|;&".contains(c) {
+                w.command.clear();
+            }
+            active = false;
+            w.start = i + 1;
+            w.text.clear();
+            w.sep_raw = None;
+            w.sep_text = 0;
+            w.sep_quote = None;
+            continue;
+        } else if c == '"' || c == '\'' {
+            w.quote = Some(c);
+            active = true;
+            continue;
+        } else if c == '\\' {
+            if let Some(n) = next.filter(|n| SPECIAL.contains(*n)) {
+                w.text.push(n);
+                chars.next();
+                active = true;
+                continue;
+            }
+        }
+
+        active = true;
+        w.text.push(c);
+        if c == '/' || c == '\\' {
+            w.sep_raw = Some(i + 1);
+            w.sep_text = w.text.len();
+            w.sep_quote = w.quote;
+        }
+    }
+    w
+}
+
+/// Quita comillas y escapes sin separar en palabras: "Mi\ Carpeta" -> "Mi Carpeta".
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '\\' && chars.peek().is_some_and(|n| SPECIAL.contains(*n)) => {
+                out.extend(chars.next());
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Prepara un nombre para escribirlo en la línea.
+fn escape(name: &str, quote: Option<char>) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let needs = match quote {
+            None => SPECIAL.contains(c),
+            Some('"') => "\"$`".contains(c),
+            _ => false,
+        };
+        if needs {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Completa la última palabra con un archivo o carpeta que exista en el disco.
+fn complete_path(input: &str, w: &Word) -> Option<String> {
+    let prefix = &w.text[w.sep_text..];
+    if prefix.is_empty() || (w.quote.is_none() && input.ends_with(['"', '\''])) {
+        return None;
+    }
+
+    let dir_text = &w.text[..w.sep_text];
+    let dir = if dir_text.is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalize_bash_path(&expand_tilde(dir_text))
+    };
+
+    // En Windows no importan las mayúsculas
+    let fold = |s: &str| {
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    let wanted = fold(prefix);
+    let only_dirs = matches!(w.command.as_str(), "cd" | "rmdir");
+
+    let mut found: Vec<(String, bool)> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| {
+            let is_dir = e.path().is_dir();
+            (e.file_name().to_string_lossy().into_owned(), is_dir)
+        })
+        .filter(|(name, is_dir)| fold(name).starts_with(&wanted) && (*is_dir || !only_dirs))
+        .collect();
+
+    // Primero coincidencia exacta de mayúsculas, luego el nombre más corto
+    found.sort_by_key(|(name, _)| (!name.starts_with(prefix), name.len(), name.clone()));
+    let (name, is_dir) = found.into_iter().next()?;
+
+    let mut keep = w.sep_raw.unwrap_or(w.start);
+    let mut quote = w.sep_quote;
+    let mut opening = None;
+    let first = input[keep..].chars().next();
+    if quote.is_some() && first == quote {
+        keep += 1; // esa comilla cierra la parte anterior
+        quote = None;
+    } else if quote.is_none() {
+        opening = first.filter(|c| *c == '"' || *c == '\'');
+        quote = opening;
+    }
+
+    let mut full = input[..keep].to_string();
+    full.extend(opening);
+    full.push_str(&escape(&name, quote));
+    if is_dir {
+        full.push('/');
+    }
+    full.extend(quote);
+
+    (full.len() > input.len()).then_some(full)
+}
+
+/// Busca en el historial, saltando los "cd" a carpetas que no existen aquí.
+fn history_suggestion(history: &[String], input: &str) -> Option<String> {
+    history
+        .iter()
+        .find(|entry| {
+            entry.starts_with(input)
+                && entry.len() > input.len()
+                && entry.strip_prefix("cd ").map_or(true, |arg| {
+                    cd_path(&expand_tilde(&unescape(arg.trim()))).is_dir()
+                })
+        })
+        .cloned()
+}
+
+fn find_suggestion(history: &[String], input: &str) -> Option<String> {
     if input.is_empty() {
         return None;
     }
-    history
-        .iter()
-        .find(|entry| entry.starts_with(input) && entry.len() > input.len())
-        .map(|s| s.as_str())
+    let w = parse_line(input);
+    let is_command = w.command.is_empty();
+
+    if is_command && w.sep_raw.is_some() {
+        complete_path(input, &w)
+    } else if !is_command && !w.text.starts_with('-') && PATH_COMMANDS.contains(&w.command.as_str())
+    {
+        complete_path(input, &w)
+    } else {
+        history_suggestion(history, input).or_else(|| complete_path(input, &w))
+    }
 }
 
 fn git_branch() -> Option<String> {
@@ -212,7 +429,9 @@ fn render(
         .map(|(w, _)| w as usize)
         .unwrap_or(80)
         .max(1);
-    let ghost = suggestion.map(|full| &full[input.len()..]).unwrap_or("");
+    let ghost = suggestion
+        .and_then(|full| full.get(input.len()..))
+        .unwrap_or("");
 
     // Vuelve a la primera fila de la línea y borra todo lo que hay debajo
     execute!(stdout, cursor::Hide)?;
@@ -316,14 +535,14 @@ fn process_event(
                     if *cursor_pos < input_len {
                         *cursor_pos += 1;
                     } else if let Some(full) = find_suggestion(history, input) {
-                        *input = full.to_string();
+                        *input = full;
                         *cursor_pos = input.chars().count();
                         *hist_idx = None;
                     }
                 }
                 KeyCode::Tab => {
                     if let Some(full) = find_suggestion(history, input) {
-                        *input = full.to_string();
+                        *input = full;
                         *cursor_pos = input.chars().count();
                         *hist_idx = None;
                     }
@@ -476,7 +695,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                 prompt,
                 &input,
                 cursor_pos,
-                suggestion,
+                suggestion.as_deref(),
                 &mut cursor_offset,
             )?;
         };
@@ -510,20 +729,10 @@ fn cd_path(target: &str) -> PathBuf {
 }
 
 fn handle_cd(arg: &str) {
-    let target = if arg.is_empty() || arg == "~" {
-        env::var("HOME")
-            .or_else(|_| env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".to_string())
-    } else if let Some(rest) = arg.strip_prefix("~/") {
-        let home = env::var("HOME")
-            .or_else(|_| env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(home)
-            .join(rest)
-            .to_string_lossy()
-            .into_owned()
+    let target = if arg.is_empty() {
+        home_dir()
     } else {
-        arg.to_string()
+        expand_tilde(&unescape(arg))
     };
 
     if let Err(err) = env::set_current_dir(cd_path(&target)) {
@@ -532,8 +741,7 @@ fn handle_cd(arg: &str) {
 }
 
 fn resolve_venv_from_activate(arg: &str) -> Option<(PathBuf, PathBuf)> {
-    let clean_arg = arg.trim_matches('"').trim_matches('\'');
-    let script_path = normalize_bash_path(clean_arg);
+    let script_path = normalize_bash_path(&expand_tilde(&unescape(arg)));
     let full_script = if script_path.is_absolute() {
         script_path
     } else {
