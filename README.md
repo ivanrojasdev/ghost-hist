@@ -19,6 +19,12 @@ cd ghost-hist
 ./install.sh
 ```
 
+Eliminar la carpeta de clonacion del proyecto:
+
+```bash
+rm -rf ~/ghost-hist
+```
+
 Luego **cierra y vuelve a abrir Git Bash** para que `ghost-hist` se inicie automáticamente.
 
 ### ¿Qué hace `install.sh`?
@@ -55,7 +61,6 @@ Después, cierra y vuelve a abrir Git Bash. No hace falta cerrarlo antes: el scr
 
    ```bash
    rm -f ~/.ghost-hist.sh
-   rm -rf ~/ghost-hist
    sed -i '/# ghost-hist$/d' ~/.bashrc
    ```
 
