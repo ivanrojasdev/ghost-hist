@@ -210,15 +210,6 @@ fn process_event(
     hist_idx: &mut Option<usize>,
     stdout: &mut io::Stdout,
 ) -> io::Result<Option<String>> {
-    // TEMPORAL: registra cada evento en ~/ghost-hist.log
-    if let Ok(mut f) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(history_path().with_file_name("ghost-hist.log"))
-    {
-        let _ = writeln!(f, "{ev:?}");
-    }
-
     match ev {
         Event::Paste(text) => {
             let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -350,10 +341,29 @@ fn process_event(
     Ok(None)
 }
 
+/// Cuenta las teclas de texto que llegan sin ningún "Release".
+/// Así se reconoce el texto que VS Code envió antes de que ghost-hist empezara a leer.
+fn count_press_only(ev: &Event, count: &mut usize) {
+    if let Event::Key(key) = ev {
+        match key.kind {
+            KeyEventKind::Release => *count = 0,
+            KeyEventKind::Press if matches!(key.code, KeyCode::Char(_)) => *count += 1,
+            _ => {}
+        }
+    }
+}
+
+/// ¿La línea parece el comando del botón Run de Python?
+fn is_python_run(input: &str) -> bool {
+    let line = input.trim_end_matches(['"', '\'', ' ']);
+    input.contains("python") && line.ends_with(".py")
+}
+
 fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     let mut input = String::new();
     let mut cursor_pos: usize = 0;
     let mut hist_idx: Option<usize> = None;
+    let mut press_only: usize = 0;
     let mut stdout = io::stdout();
 
     terminal::enable_raw_mode()?;
@@ -364,6 +374,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
         loop {
             // Espera el primer evento
             let first = event::read()?;
+            count_press_only(&first, &mut press_only);
             if let Some(cmd) = process_event(
                 first,
                 history,
@@ -379,6 +390,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             // antes de volver a renderizar la línea.
             while event::poll(Duration::ZERO)? {
                 let next = event::read()?;
+                count_press_only(&next, &mut press_only);
                 if let Some(cmd) = process_event(
                     next,
                     history,
@@ -389,6 +401,14 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                 )? {
                     return Ok(cmd);
                 }
+            }
+
+            // En ese caso el Enter se pierde: si no llega nada más, lo ejecutamos
+            if press_only >= 5 && is_python_run(&input) && !event::poll(Duration::from_millis(300))?
+            {
+                render(&mut stdout, prompt, &input, input.chars().count(), None)?;
+                execute!(stdout, Print("\r\n"))?;
+                return Ok(input.clone());
             }
 
             let suggestion = if cursor_pos == input.chars().count() {
