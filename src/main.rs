@@ -767,6 +767,30 @@ fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) {
     }
 }
 
+/// Evita que Ctrl+C cierre ghost-hist mientras se ejecuta un programa.
+/// El programa sí recibe la señal y se detiene normalmente.
+#[cfg(windows)]
+fn keep_alive_on_ctrl_c() {
+    type Handler = unsafe extern "system" fn(u32) -> i32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<Handler>, add: i32) -> i32;
+    }
+
+    // 0 = Ctrl+C, 1 = Ctrl+Break. Lo demás (ej. cerrar la ventana) sigue igual.
+    unsafe extern "system" fn handler(event: u32) -> i32 {
+        i32::from(event <= 1)
+    }
+
+    unsafe {
+        SetConsoleCtrlHandler(Some(handler), 1);
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_alive_on_ctrl_c() {}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if !args.is_empty() {
@@ -780,6 +804,8 @@ fn main() -> io::Result<()> {
         let status = Command::new("bash").args(["-c", &script]).status()?;
         process::exit(status.code().unwrap_or(1));
     }
+
+    keep_alive_on_ctrl_c();
 
     let mut history = load_history();
     let mut venv_state: Option<(PathBuf, PathBuf)> = None;

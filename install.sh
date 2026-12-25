@@ -23,7 +23,9 @@ cat > "$CONFIG" <<'EOF'
 export PATH="$HOME/.local/bin:$PATH"
 if [[ $- == *i* && -z "${GHOST_HIST_ACTIVE:-}" && -t 0 ]]; then
   export GHOST_HIST_ACTIVE=1
-  exec ghost-hist.exe
+  trap ':' INT            # Ctrl+C no cierra este bash
+  ghost-hist.exe && exit  # "exit" cierra la terminal
+  trap - INT              # si ghost-hist falla, queda Git Bash normal
 fi
 EOF
 
