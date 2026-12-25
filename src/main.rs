@@ -707,6 +707,13 @@ fn is_python_run(input: &str) -> bool {
     input.contains("python") && line.ends_with(".py")
 }
 
+/// ¿La línea parece la activación automática del entorno virtual?
+fn is_venv_activate(input: &str) -> bool {
+    let line = input.trim().trim_end_matches(['"', '\'']);
+    (line.starts_with("source ") || line.starts_with(". "))
+        && (line.ends_with("/activate") || line.ends_with("\\activate"))
+}
+
 /// Lee una línea. Con Ctrl+C devuelve un texto vacío.
 fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     let mut input = String::new();
@@ -764,7 +771,10 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             }
 
             // En ese caso el Enter se pierde: si no llega nada más, lo ejecutamos
-            if press_only >= 5 && is_python_run(&input) && !event::poll(Duration::from_millis(300))?
+            // (pasa con el botón Run y al activar el entorno virtual al abrir la terminal)
+            if press_only >= 5
+                && (is_python_run(&input) || is_venv_activate(&input))
+                && !event::poll(Duration::from_millis(300))?
             {
                 break 'leer Action::Run(input.clone());
             }
@@ -989,7 +999,8 @@ fn main() -> io::Result<()> {
             .or_else(|| trimmed.strip_prefix(". "))
             .map(str::trim)
         {
-            if arg.ends_with("/activate") || arg.ends_with("\\activate") {
+            let script = unescape(arg); // la ruta puede venir entre comillas
+            if script.ends_with("/activate") || script.ends_with("\\activate") {
                 match resolve_venv_from_activate(arg) {
                     Some(state) => {
                         venv_state = Some(state);
