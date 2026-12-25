@@ -179,14 +179,15 @@ fn visible_len(s: &str) -> usize {
 }
 
 /// Dibuja la línea, aunque ocupe varias filas.
-/// `cursor_row` es la fila (dentro de la línea) donde quedó el cursor la vez anterior.
+/// `cursor_offset` es la posición (contando el prompt) donde quedó el cursor la vez anterior.
+/// Con ella se calcula la fila según el ancho actual, aunque la ventana haya cambiado.
 fn render(
     stdout: &mut io::Stdout,
     prompt: &str,
     input: &str,
     cursor_pos: usize,
     suggestion: Option<&str>,
-    cursor_row: &mut u16,
+    cursor_offset: &mut usize,
 ) -> io::Result<()> {
     let width = terminal::size()
         .map(|(w, _)| w as usize)
@@ -196,8 +197,9 @@ fn render(
 
     // Vuelve a la primera fila de la línea y borra todo lo que hay debajo
     execute!(stdout, cursor::Hide)?;
-    if *cursor_row > 0 {
-        execute!(stdout, cursor::MoveUp(*cursor_row))?;
+    let previous_row = *cursor_offset / width;
+    if previous_row > 0 {
+        execute!(stdout, cursor::MoveUp(previous_row as u16))?;
     }
     execute!(
         stdout,
@@ -229,7 +231,7 @@ fn render(
         cursor::MoveToColumn((target % width) as u16),
         cursor::Show
     )?;
-    *cursor_row = row as u16;
+    *cursor_offset = target;
     stdout.flush()
 }
 
@@ -396,7 +398,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
 
     terminal::enable_raw_mode()?;
 
-    let mut cursor_row: u16 = 0;
+    let mut cursor_offset: usize = 0;
 
     let result = (|| -> io::Result<String> {
         render(
@@ -405,12 +407,14 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             &input,
             cursor_pos,
             None,
-            &mut cursor_row,
+            &mut cursor_offset,
         )?;
 
         let cmd = 'leer: loop {
             // Espera el primer evento
             let first = event::read()?;
+            // Al redimensionar no se redibuja: la terminal ya reacomoda el texto sola
+            let mut redraw = !matches!(first, Event::Resize(..));
             count_press_only(&first, &mut press_only);
             if let Some(cmd) =
                 process_event(first, history, &mut input, &mut cursor_pos, &mut hist_idx)?
@@ -423,6 +427,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             while event::poll(Duration::ZERO)? {
                 let next = event::read()?;
                 count_press_only(&next, &mut press_only);
+                redraw |= !matches!(next, Event::Resize(..));
                 if let Some(cmd) =
                     process_event(next, history, &mut input, &mut cursor_pos, &mut hist_idx)?
                 {
@@ -434,6 +439,10 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             if press_only >= 5 && is_python_run(&input) && !event::poll(Duration::from_millis(300))?
             {
                 break 'leer input.clone();
+            }
+
+            if !redraw {
+                continue;
             }
 
             let suggestion = if cursor_pos == input.chars().count() {
@@ -448,13 +457,13 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                 &input,
                 cursor_pos,
                 suggestion,
-                &mut cursor_row,
+                &mut cursor_offset,
             )?;
         };
 
         // Redibuja sin sugerencia, con el cursor al final, antes de ejecutar
         let end = input.chars().count();
-        render(&mut stdout, prompt, &input, end, None, &mut cursor_row)?;
+        render(&mut stdout, prompt, &input, end, None, &mut cursor_offset)?;
         execute!(stdout, Print("\r\n"))?;
         Ok(cmd)
     })();
