@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")"
 
 BIN_DIR="$HOME/.local/bin"
 BASHRC="$HOME/.bashrc"
-START_MARKER="# >>> ghost-hist >>>"
-END_MARKER="# <<< ghost-hist <<<"
+CONFIG="$HOME/.ghost-hist.sh"
 
 echo "1) Compilando ghost-hist en modo release..."
 cargo build --release
@@ -18,20 +18,28 @@ if [[ -f "$BIN_DIR/ghost-hist.exe" ]]; then
 fi
 cp target/release/ghost-hist.exe "$BIN_DIR/ghost-hist.exe"
 
-echo "3) Configurando $BASHRC..."
-if grep -qF "$START_MARKER" "$BASHRC" 2>/dev/null; then
-  sed -i "/$START_MARKER/,/$END_MARKER/d" "$BASHRC"
-fi
-
-cat <<'EOF' >> "$BASHRC"
-
-# >>> ghost-hist >>>
+echo "3) Configurando el arranque automático..."
+cat > "$CONFIG" <<'EOF'
 export PATH="$HOME/.local/bin:$PATH"
 if [[ $- == *i* && -z "${GHOST_HIST_ACTIVE:-}" && -t 0 ]]; then
   export GHOST_HIST_ACTIVE=1
   exec ghost-hist.exe
 fi
-# <<< ghost-hist <<<
 EOF
+
+touch "$BASHRC"
+# Quita el bloque antiguo y la línea anterior, si existen
+sed -i '/# >>> ghost-hist >>>/,/# <<< ghost-hist <<</d' "$BASHRC"
+sed -i '/# ghost-hist$/d' "$BASHRC"
+# Asegura que el archivo termine en salto de línea
+if [[ -s "$BASHRC" && -n "$(tail -c1 "$BASHRC")" ]]; then
+  echo >> "$BASHRC"
+fi
+echo '[ -f "$HOME/.ghost-hist.sh" ] && . "$HOME/.ghost-hist.sh" # ghost-hist' >> "$BASHRC"
+
+# En un equipo nuevo, hace que Git Bash cargue .bashrc al abrirse
+if [[ ! -f "$HOME/.bash_profile" && ! -f "$HOME/.bash_login" && ! -f "$HOME/.profile" ]]; then
+  echo '[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"' > "$HOME/.bash_profile"
+fi
 
 echo "Listo. Cierra y vuelve a abrir Git Bash para usar ghost-hist."
