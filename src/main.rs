@@ -355,14 +355,6 @@ fn active_venv(venv_dir: Option<&Path>) -> Option<String> {
         }
     }
 
-    if let Ok(cwd) = env::current_dir() {
-        for candidate in [".venv", "venv"] {
-            if cwd.join(candidate).is_dir() {
-                return Some(candidate.to_string());
-            }
-        }
-    }
-
     None
 }
 
@@ -884,6 +876,43 @@ fn resolve_venv_from_activate(arg: &str) -> Option<(PathBuf, PathBuf)> {
     }
 }
 
+/// Desactiva el entorno virtual, también si ya venía activado desde VS Code.
+fn deactivate_venv(venv_state: &mut Option<(PathBuf, PathBuf)>) {
+    let inherited = env::var_os("VIRTUAL_ENV").map(PathBuf::from);
+    let venvs: Vec<PathBuf> = venv_state
+        .take()
+        .map(|(venv_dir, _)| venv_dir)
+        .into_iter()
+        .chain(inherited)
+        .collect();
+
+    // Forma común para comparar rutas: "/d/x", "d:/x" y "D:\x" son la misma
+    let key = |p: &Path| {
+        normalize_bash_path(&p.to_string_lossy())
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    let bins: Vec<String> = venvs
+        .iter()
+        .flat_map(|v| [key(&v.join("Scripts")), key(&v.join("bin"))])
+        .collect();
+
+    let new_path = env::var_os("PATH").and_then(|path| {
+        env::join_paths(env::split_paths(&path).filter(|p| !bins.contains(&key(p)))).ok()
+    });
+
+    // Seguro: ghost-hist no usa otros hilos
+    unsafe {
+        env::remove_var("VIRTUAL_ENV");
+        env::remove_var("VIRTUAL_ENV_PROMPT");
+        if let Some(path) = new_path {
+            env::set_var("PATH", path);
+        }
+    }
+}
+
 /// Ejecuta el comando en bash y devuelve su código de salida.
 fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) -> i32 {
     let mut command = Command::new("bash");
@@ -992,7 +1021,7 @@ fn main() -> io::Result<()> {
         } else if let Some(arg) = trimmed.strip_prefix("cd ") {
             handle_cd(arg.trim())
         } else if trimmed == "deactivate" {
-            venv_state = None;
+            deactivate_venv(&mut venv_state);
             0
         } else if let Some(arg) = trimmed
             .strip_prefix("source ")
