@@ -55,6 +55,7 @@ Después, cierra y vuelve a abrir Git Bash. No hace falta cerrarlo antes: el scr
 
    ```bash
    rm -f ~/.ghost-hist.sh
+   rm -rf ~/ghost-hist
    sed -i '/# ghost-hist$/d' ~/.bashrc
    ```
 

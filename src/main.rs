@@ -15,6 +15,30 @@ use std::{
     time::Duration,
 };
 
+/// Aviso para la integración de shell de VS Code (OSC 633).
+/// Fuera de VS Code no se envía nada.
+fn vscode(mark: &str) -> String {
+    if env::var("TERM_PROGRAM").is_ok_and(|t| t == "vscode") {
+        format!("\x1b]633;{mark}\x07")
+    } else {
+        String::new()
+    }
+}
+
+/// Protege los caracteres que cortarían el aviso.
+fn vscode_escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\x3b"),
+            c if c < ' ' => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn history_path() -> PathBuf {
     let home = env::var("HOME")
         .or_else(|_| env::var("USERPROFILE"))
@@ -423,6 +447,19 @@ fn render(
         .and_then(|full| full.get(input.len()..))
         .unwrap_or("");
 
+    // Solo en el primer dibujo se marca dónde empieza y termina el prompt
+    let first_draw = *cursor_offset == 0;
+    let prompt_start = if first_draw {
+        vscode("A")
+    } else {
+        String::new()
+    };
+    let prompt_end = if first_draw {
+        vscode("B")
+    } else {
+        String::new()
+    };
+
     // Vuelve a la primera fila de la línea y borra todo lo que hay debajo
     execute!(stdout, cursor::Hide)?;
     let previous_row = *cursor_offset / width;
@@ -433,7 +470,9 @@ fn render(
         stdout,
         cursor::MoveToColumn(0),
         terminal::Clear(ClearType::FromCursorDown),
+        Print(prompt_start),
         Print(prompt),
+        Print(prompt_end),
         Print(input),
         SetForegroundColor(Color::DarkGrey),
         Print(ghost),
@@ -718,15 +757,20 @@ fn cd_path(target: &str) -> PathBuf {
     PathBuf::from(target)
 }
 
-fn handle_cd(arg: &str) {
+/// Devuelve el código de salida: 0 si se pudo cambiar de carpeta.
+fn handle_cd(arg: &str) -> i32 {
     let target = if arg.is_empty() {
         home_dir()
     } else {
         expand_tilde(&unescape(arg))
     };
 
-    if let Err(err) = env::set_current_dir(cd_path(&target)) {
-        eprintln!("cd: {target}: {err}");
+    match env::set_current_dir(cd_path(&target)) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("cd: {target}: {err}");
+            1
+        }
     }
 }
 
@@ -747,7 +791,8 @@ fn resolve_venv_from_activate(arg: &str) -> Option<(PathBuf, PathBuf)> {
     }
 }
 
-fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) {
+/// Ejecuta el comando en bash y devuelve su código de salida.
+fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) -> i32 {
     let mut command = Command::new("bash");
     command.args(["-c", cmd]);
 
@@ -762,8 +807,12 @@ fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) {
         }
     }
 
-    if let Err(err) = command.status() {
-        eprintln!("ghost-hist: {err}");
+    match command.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("ghost-hist: {err}");
+            1
+        }
     }
 }
 
@@ -810,13 +859,24 @@ fn main() -> io::Result<()> {
     let mut history = load_history();
     let mut venv_state: Option<(PathBuf, PathBuf)> = None;
 
+    if cfg!(windows) {
+        print!("{}", vscode("P;IsWindows=True"));
+    }
+
     loop {
+        // Le dice a VS Code en qué carpeta estamos
+        if let Ok(dir) = env::current_dir() {
+            let dir = vscode_escape(&dir.to_string_lossy());
+            print!("{}", vscode(&format!("P;Cwd={dir}")));
+        }
+
         let current_venv = venv_state.as_ref().map(|(v, _)| v.as_path());
         let prompt = current_prompt(current_venv);
         let cmd = read_line(&history, &prompt)?;
 
         let trimmed = cmd.trim();
         if trimmed.is_empty() {
+            print!("{}", vscode("D"));
             continue;
         }
         if trimmed == "exit" {
@@ -825,12 +885,18 @@ fn main() -> io::Result<()> {
 
         append_history(&mut history, trimmed);
 
-        if trimmed == "cd" {
-            handle_cd("");
+        // Comando que se va a ejecutar
+        let line = vscode(&format!("E;{}", vscode_escape(trimmed)));
+        print!("{line}{}", vscode("C"));
+        io::stdout().flush()?;
+
+        let code = if trimmed == "cd" {
+            handle_cd("")
         } else if let Some(arg) = trimmed.strip_prefix("cd ") {
-            handle_cd(arg.trim());
+            handle_cd(arg.trim())
         } else if trimmed == "deactivate" {
             venv_state = None;
+            0
         } else if let Some(arg) = trimmed
             .strip_prefix("source ")
             .or_else(|| trimmed.strip_prefix(". "))
@@ -838,14 +904,23 @@ fn main() -> io::Result<()> {
         {
             if arg.ends_with("/activate") || arg.ends_with("\\activate") {
                 match resolve_venv_from_activate(arg) {
-                    Some(state) => venv_state = Some(state),
-                    None => eprintln!("activate: no se encontró el entorno virtual en {arg}"),
+                    Some(state) => {
+                        venv_state = Some(state);
+                        0
+                    }
+                    None => {
+                        eprintln!("activate: no se encontró el entorno virtual en {arg}");
+                        1
+                    }
                 }
             } else {
-                run_bash(trimmed, &venv_state);
+                run_bash(trimmed, &venv_state)
             }
         } else {
-            run_bash(trimmed, &venv_state);
-        }
+            run_bash(trimmed, &venv_state)
+        };
+
+        // Resultado: VS Code pinta el círculo según este código
+        print!("{}", vscode(&format!("D;{code}")));
     }
 }
