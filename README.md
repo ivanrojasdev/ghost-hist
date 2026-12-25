@@ -22,7 +22,7 @@ cd ghost-hist
 Eliminar la carpeta de clonacion del proyecto:
 
 ```bash
-rm -r ~/ghost-hist
+rm -rf ~/ghost-hist
 ```
 
 Luego **cierra y vuelve a abrir Git Bash** para que `ghost-hist` se inicie automáticamente.

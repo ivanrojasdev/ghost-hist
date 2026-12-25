@@ -6,7 +6,7 @@ use crossterm::{
     terminal::{self, ClearType},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     env,
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
@@ -562,10 +562,11 @@ fn process_event(
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL)
                 && !key.modifiers.contains(KeyModifiers::ALT);
 
-            // Ctrl+J y Ctrl+M solo valen como Enter en VS Code o con su botón Run
+            // Ctrl+J (salto de línea, también al pegar) siempre es Enter.
+            // Ctrl+M solo en VS Code o con su botón Run.
             let ctrl_enter = ctrl
-                && matches!(key.code, KeyCode::Char('j' | 'm'))
-                && (in_vscode() || is_python_run(input));
+                && (key.code == KeyCode::Char('j')
+                    || (key.code == KeyCode::Char('m') && (in_vscode() || is_python_run(input))));
 
             let is_enter =
                 matches!(key.code, KeyCode::Enter | KeyCode::Char('\n' | '\r')) || ctrl_enter;
@@ -707,7 +708,12 @@ fn is_venv_activate(input: &str) -> bool {
 }
 
 /// Lee una línea. Con Ctrl+C devuelve un texto vacío.
-fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
+/// `pending` guarda lo que quedó por leer de un texto pegado con varias líneas.
+fn read_line(
+    history: &[String],
+    prompt: &str,
+    pending: &mut VecDeque<Event>,
+) -> io::Result<String> {
     let mut input = String::new();
     let mut cursor_pos: usize = 0;
     let mut hist_idx: Option<usize> = None;
@@ -732,7 +738,10 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
 
         let action = 'leer: loop {
             // Espera el primer evento
-            let first = event::read()?;
+            let first = match pending.pop_front() {
+                Some(ev) => ev,
+                None => event::read()?,
+            };
             count_press_only(&first, &mut press_only);
             if let Some(action) = process_event(
                 first,
@@ -747,8 +756,12 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
 
             // Drena todos los eventos que hayan llegado en ráfaga (ej. VS Code "Run" o Ctrl+V)
             // antes de volver a renderizar la línea.
-            while event::poll(Duration::ZERO)? {
-                let next = event::read()?;
+            loop {
+                let next = match pending.pop_front() {
+                    Some(ev) => ev,
+                    None if event::poll(Duration::ZERO)? => event::read()?,
+                    None => break,
+                };
                 count_press_only(&next, &mut press_only);
                 if let Some(action) = process_event(
                     next,
@@ -800,6 +813,16 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                 &mut cursor_offset,
             )?;
         };
+
+        // Recoge el resto de lo pegado ANTES de ejecutar: si se queda en la consola
+        // mientras corre un programa, se pueden perder los saltos de línea
+        if matches!(action, Action::Run(_)) {
+            while event::poll(Duration::from_millis(30))? {
+                pending.push_back(event::read()?);
+            }
+        } else {
+            pending.clear();
+        }
 
         // Redibuja sin sugerencia, con el cursor al final, antes de ejecutar
         let end = input.chars().count();
@@ -985,6 +1008,8 @@ fn main() -> io::Result<()> {
         print!("{}", vscode("P;IsWindows=True"));
     }
 
+    let mut pending = VecDeque::new();
+
     loop {
         // Le dice a VS Code en qué carpeta estamos
         if let Ok(dir) = env::current_dir() {
@@ -994,7 +1019,7 @@ fn main() -> io::Result<()> {
 
         let current_venv = venv_state.as_ref().map(|(v, _)| v.as_path());
         let prompt = current_prompt(current_venv);
-        let cmd = read_line(&history, &prompt)?;
+        let cmd = read_line(&history, &prompt, &mut pending)?;
 
         // No se usa trim(): borraría Ctrl+K y Ctrl+L, que cuentan como espacios
         let trimmed = cmd.trim_matches([' ', '\t', '\r', '\n']);
