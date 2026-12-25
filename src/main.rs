@@ -162,42 +162,74 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
+/// Longitud visible de un texto, sin contar los códigos de color ANSI.
+fn visible_len(s: &str) -> usize {
+    let mut len = 0;
+    let mut in_escape = false;
+    for c in s.chars() {
+        if in_escape {
+            in_escape = c != 'm';
+        } else if c == '\x1b' {
+            in_escape = true;
+        } else {
+            len += 1;
+        }
+    }
+    len
+}
+
+/// Dibuja la línea, aunque ocupe varias filas.
+/// `cursor_row` es la fila (dentro de la línea) donde quedó el cursor la vez anterior.
 fn render(
     stdout: &mut io::Stdout,
     prompt: &str,
     input: &str,
     cursor_pos: usize,
     suggestion: Option<&str>,
+    cursor_row: &mut u16,
 ) -> io::Result<()> {
-    let input_len = input.chars().count();
-    let mut move_left = input_len.saturating_sub(cursor_pos);
+    let width = terminal::size()
+        .map(|(w, _)| w as usize)
+        .unwrap_or(80)
+        .max(1);
+    let ghost = suggestion.map(|full| &full[input.len()..]).unwrap_or("");
 
+    // Vuelve a la primera fila de la línea y borra todo lo que hay debajo
+    execute!(stdout, cursor::Hide)?;
+    if *cursor_row > 0 {
+        execute!(stdout, cursor::MoveUp(*cursor_row))?;
+    }
     execute!(
         stdout,
-        cursor::Hide,
         cursor::MoveToColumn(0),
-        terminal::Clear(ClearType::CurrentLine),
+        terminal::Clear(ClearType::FromCursorDown),
         Print(prompt),
         Print(input),
+        SetForegroundColor(Color::DarkGrey),
+        Print(ghost),
+        ResetColor,
     )?;
 
-    if let Some(full) = suggestion {
-        let ghost = &full[input.len()..];
-        let ghost_len = ghost.chars().count();
-        move_left += ghost_len;
-        execute!(
-            stdout,
-            SetForegroundColor(Color::DarkGrey),
-            Print(ghost),
-            ResetColor,
-        )?;
+    let prompt_len = visible_len(prompt);
+    let total = prompt_len + input.chars().count() + ghost.chars().count();
+    // Si el texto llena justo la fila, forzamos el salto para que las cuentas cuadren
+    if total % width == 0 {
+        execute!(stdout, Print("\r\n"))?;
     }
 
-    if move_left > 0 {
-        execute!(stdout, cursor::MoveLeft(move_left as u16))?;
-    }
+    let end_row = total / width;
+    let target = prompt_len + cursor_pos;
+    let row = target / width;
 
-    execute!(stdout, cursor::Show)?;
+    if end_row > row {
+        execute!(stdout, cursor::MoveUp((end_row - row) as u16))?;
+    }
+    execute!(
+        stdout,
+        cursor::MoveToColumn((target % width) as u16),
+        cursor::Show
+    )?;
+    *cursor_row = row as u16;
     stdout.flush()
 }
 
@@ -208,7 +240,6 @@ fn process_event(
     input: &mut String,
     cursor_pos: &mut usize,
     hist_idx: &mut Option<usize>,
-    stdout: &mut io::Stdout,
 ) -> io::Result<Option<String>> {
     match ev {
         Event::Paste(text) => {
@@ -222,7 +253,6 @@ fn process_event(
             }
             *hist_idx = None;
             if has_newline {
-                execute!(stdout, Print("\r\n"))?;
                 return Ok(Some(input.clone()));
             }
         }
@@ -238,14 +268,12 @@ fn process_event(
                 || (ctrl && matches!(key.code, KeyCode::Char('j' | 'm')));
 
             if is_enter {
-                execute!(stdout, Print("\r\n"))?;
                 return Ok(Some(input.clone()));
             }
 
             if ctrl {
                 match key.code {
                     KeyCode::Char('c') => {
-                        execute!(stdout, Print("\r\n"))?;
                         return Ok(Some(String::new()));
                     }
                     KeyCode::Char('d') => {
@@ -368,22 +396,26 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
 
     terminal::enable_raw_mode()?;
 
-    let result = (|| -> io::Result<String> {
-        render(&mut stdout, prompt, &input, cursor_pos, None)?;
+    let mut cursor_row: u16 = 0;
 
-        loop {
+    let result = (|| -> io::Result<String> {
+        render(
+            &mut stdout,
+            prompt,
+            &input,
+            cursor_pos,
+            None,
+            &mut cursor_row,
+        )?;
+
+        let cmd = 'leer: loop {
             // Espera el primer evento
             let first = event::read()?;
             count_press_only(&first, &mut press_only);
-            if let Some(cmd) = process_event(
-                first,
-                history,
-                &mut input,
-                &mut cursor_pos,
-                &mut hist_idx,
-                &mut stdout,
-            )? {
-                return Ok(cmd);
+            if let Some(cmd) =
+                process_event(first, history, &mut input, &mut cursor_pos, &mut hist_idx)?
+            {
+                break 'leer cmd;
             }
 
             // Drena todos los eventos que hayan llegado en ráfaga (ej. VS Code "Run" o Ctrl+V)
@@ -391,24 +423,17 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             while event::poll(Duration::ZERO)? {
                 let next = event::read()?;
                 count_press_only(&next, &mut press_only);
-                if let Some(cmd) = process_event(
-                    next,
-                    history,
-                    &mut input,
-                    &mut cursor_pos,
-                    &mut hist_idx,
-                    &mut stdout,
-                )? {
-                    return Ok(cmd);
+                if let Some(cmd) =
+                    process_event(next, history, &mut input, &mut cursor_pos, &mut hist_idx)?
+                {
+                    break 'leer cmd;
                 }
             }
 
             // En ese caso el Enter se pierde: si no llega nada más, lo ejecutamos
             if press_only >= 5 && is_python_run(&input) && !event::poll(Duration::from_millis(300))?
             {
-                render(&mut stdout, prompt, &input, input.chars().count(), None)?;
-                execute!(stdout, Print("\r\n"))?;
-                return Ok(input.clone());
+                break 'leer input.clone();
             }
 
             let suggestion = if cursor_pos == input.chars().count() {
@@ -417,8 +442,21 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                 None
             };
 
-            render(&mut stdout, prompt, &input, cursor_pos, suggestion)?;
-        }
+            render(
+                &mut stdout,
+                prompt,
+                &input,
+                cursor_pos,
+                suggestion,
+                &mut cursor_row,
+            )?;
+        };
+
+        // Redibuja sin sugerencia, con el cursor al final, antes de ejecutar
+        let end = input.chars().count();
+        render(&mut stdout, prompt, &input, end, None, &mut cursor_row)?;
+        execute!(stdout, Print("\r\n"))?;
+        Ok(cmd)
     })();
 
     let _ = execute!(stdout, cursor::Show);
