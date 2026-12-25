@@ -713,6 +713,7 @@ fn read_line(
     history: &[String],
     prompt: &str,
     pending: &mut VecDeque<Event>,
+    pasting: &mut bool,
 ) -> io::Result<String> {
     let mut input = String::new();
     let mut cursor_pos: usize = 0;
@@ -784,6 +785,15 @@ fn read_line(
                 break 'leer Action::Run(input.clone());
             }
 
+            // Última línea de un pegado de varias líneas: no trae Enter, se ejecuta sola
+            if *pasting
+                && !input.is_empty()
+                && pending.is_empty()
+                && !event::poll(Duration::from_millis(300))?
+            {
+                break 'leer Action::Run(input.clone());
+            }
+
             // Tras limpiar la pantalla hay que dibujar de nuevo el prompt y la línea
             if cleared {
                 cleared = false;
@@ -823,6 +833,11 @@ fn read_line(
         } else {
             pending.clear();
         }
+        // Si después del Enter queda más texto, se está pegando varias líneas
+        *pasting = pending.iter().any(|ev| {
+            matches!(ev, Event::Key(k)
+                if k.kind == KeyEventKind::Press && matches!(k.code, KeyCode::Char(_)))
+        });
 
         // Redibuja sin sugerencia, con el cursor al final, antes de ejecutar
         let end = input.chars().count();
@@ -1009,6 +1024,7 @@ fn main() -> io::Result<()> {
     }
 
     let mut pending = VecDeque::new();
+    let mut pasting = false;
 
     loop {
         // Le dice a VS Code en qué carpeta estamos
@@ -1019,7 +1035,7 @@ fn main() -> io::Result<()> {
 
         let current_venv = venv_state.as_ref().map(|(v, _)| v.as_path());
         let prompt = current_prompt(current_venv);
-        let cmd = read_line(&history, &prompt, &mut pending)?;
+        let cmd = read_line(&history, &prompt, &mut pending, &mut pasting)?;
 
         // No se usa trim(): borraría Ctrl+K y Ctrl+L, que cuentan como espacios
         let trimmed = cmd.trim_matches([' ', '\t', '\r', '\n']);
@@ -1071,6 +1087,12 @@ fn main() -> io::Result<()> {
         } else {
             run_bash(trimmed, &venv_state)
         };
+
+        // Si se interrumpe con Ctrl+C, no se ejecuta el resto de lo pegado
+        if code == 130 || code == 0xC000013A_u32 as i32 {
+            pending.clear();
+            pasting = false;
+        }
 
         // Resultado: VS Code pinta el círculo según este código
         print!("{}", vscode(&format!("D;{code}")));
