@@ -544,6 +544,7 @@ fn process_event(
     input: &mut String,
     cursor_pos: &mut usize,
     hist_idx: &mut Option<usize>,
+    cleared: &mut bool,
 ) -> io::Result<Option<Action>> {
     match ev {
         Event::Paste(text) => {
@@ -585,6 +586,14 @@ fn process_event(
                 if let KeyCode::Char(c) = key.code {
                     if c.eq_ignore_ascii_case(&'c') {
                         return Ok(Some(Action::Cancel));
+                    }
+                    // Ctrl+L: como printf '\033c' y además \033[3J, que borra el historial de desplazamiento
+                    if c.eq_ignore_ascii_case(&'l') {
+                        let mut out = io::stdout();
+                        out.write_all(b"\x1bc\x1b[3J")?;
+                        out.flush()?;
+                        *cleared = true;
+                        return Ok(None);
                     }
                     // Ctrl+A = 1, Ctrl+B = 2 ... Ctrl+Z = 26
                     if c.is_ascii_alphabetic() {
@@ -710,6 +719,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
 
     let mut cursor_offset: usize = 0;
     let mut drawn = (String::new(), 0); // lo último que se dibujó
+    let mut cleared = false; // se presionó Ctrl+L
 
     let result = (|| -> io::Result<String> {
         render(
@@ -725,9 +735,14 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             // Espera el primer evento
             let first = event::read()?;
             count_press_only(&first, &mut press_only);
-            if let Some(action) =
-                process_event(first, history, &mut input, &mut cursor_pos, &mut hist_idx)?
-            {
+            if let Some(action) = process_event(
+                first,
+                history,
+                &mut input,
+                &mut cursor_pos,
+                &mut hist_idx,
+                &mut cleared,
+            )? {
                 break 'leer action;
             }
 
@@ -736,9 +751,14 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             while event::poll(Duration::ZERO)? {
                 let next = event::read()?;
                 count_press_only(&next, &mut press_only);
-                if let Some(action) =
-                    process_event(next, history, &mut input, &mut cursor_pos, &mut hist_idx)?
-                {
+                if let Some(action) = process_event(
+                    next,
+                    history,
+                    &mut input,
+                    &mut cursor_pos,
+                    &mut hist_idx,
+                    &mut cleared,
+                )? {
                     break 'leer action;
                 }
             }
@@ -747,6 +767,13 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             if press_only >= 5 && is_python_run(&input) && !event::poll(Duration::from_millis(300))?
             {
                 break 'leer Action::Run(input.clone());
+            }
+
+            // Tras limpiar la pantalla hay que dibujar de nuevo el prompt y la línea
+            if cleared {
+                cleared = false;
+                cursor_offset = 0;
+                drawn.1 = usize::MAX;
             }
 
             // Si no cambió el texto ni el cursor, no se redibuja nada
