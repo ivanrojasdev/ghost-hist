@@ -337,32 +337,22 @@ fn active_venv(venv_dir: Option<&Path>) -> Option<String> {
     None
 }
 
-/// Nombre de la carpeta que muestra el prompt.
-/// "~" es solo la carpeta personal (C:\Users\ivan). La raíz de C se muestra como "C:\",
-/// las carpetas dentro de C con su nombre, y las demás unidades con la ruta completa.
+/// Nombre de la carpeta que muestra el prompt: solo la última.
+/// La carpeta personal se muestra como "~" y la raíz de una unidad como "C:\".
 fn folder_label(path: &str, home: &str) -> String {
     let path = path.replace('/', "\\");
+    let path = path.trim_end_matches('\\');
     let home = home.replace('/', "\\");
-    let home = home.trim_end_matches('\\');
-    if !home.is_empty() && path.trim_end_matches('\\').eq_ignore_ascii_case(home) {
+    if !home.is_empty() && path.eq_ignore_ascii_case(home.trim_end_matches('\\')) {
         return "~".to_string();
     }
 
-    let bytes = path.as_bytes();
-    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-
-    // Raíz de C (C:\) y unidades distintas de C (D:\, D:\Rust\proyecto, etc.)
-    if has_drive {
-        let drive = (bytes[0] as char).to_ascii_uppercase();
-        let rest = path[2..].trim_matches('\\');
-        if drive != 'C' || rest.is_empty() {
-            return format!("{drive}:\\{rest}");
+    match path.rsplit('\\').next() {
+        Some(name) if name.len() == 2 && name.ends_with(':') => {
+            format!("{}\\", name.to_ascii_uppercase())
         }
-    }
-
-    match path.trim_end_matches('\\').rsplit('\\').next() {
         Some(name) if !name.is_empty() => name.to_string(),
-        _ => path.clone(),
+        _ => "\\".to_string(),
     }
 }
 
