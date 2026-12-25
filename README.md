@@ -1,8 +1,8 @@
 # ghost-hist
 
-Un editor de línea minimalista y rápido escrito en **Rust** para **Git Bash** (Windows) que muestra **sugerencias fantasma en gris** basadas únicamente en tu historial (`~/.bash_history`).
+Un editor de línea minimalista y rápido escrito en **Rust** para **Git Bash** (Windows) que muestra **sugerencias fantasma en gris** a partir de tu historial (`~/.bash_history`) y de los archivos y carpetas del directorio actual.
 
-Se ejecuta de forma permanente al abrir Git Bash (sin atajos de teclado) y reemplaza la sesión mediante `exec` para evitar la sobrecarga de los scripts en Bash puro.
+Se inicia automáticamente al abrir Git Bash, sin atajos de teclado.
 
 ## Requisitos
 
@@ -25,33 +25,45 @@ Luego **cierra y vuelve a abrir Git Bash** para que `ghost-hist` se inicie autom
 
 1. Compila `ghost-hist` en modo `--release`.
 2. Copia el ejecutable a `~/.local/bin/ghost-hist.exe`.
-3. Agrega la configuración al final de `~/.bashrc` (reemplazando cualquier bloque anterior de `ghost-hist`).
+3. Crea `~/.ghost-hist.sh` con la configuración de arranque.
+4. Agrega a `~/.bashrc` una línea que carga esa configuración (reemplazando la de instalaciones anteriores).
 
 ## Uso y atajos
 
-| Tecla / Comando     | Acción                                              |
-| :------------------ | :-------------------------------------------------- |
-| **`Tab`** o **`→`** | Acepta la sugerencia fantasma en gris               |
-| **`↑` / `↓`**       | Navega por el historial                             |
-| **`Enter`**         | Ejecuta el comando y lo guarda en `~/.bash_history` |
-| **`Ctrl + C`**      | Limpia la línea actual                              |
-| **`exit`**          | Cierra la ventana de la terminal                    |
+| Tecla / Comando     | Acción                                                                |
+| :------------------ | :-------------------------------------------------------------------- |
+| **`Tab`** o **`→`** | Acepta la sugerencia en gris (`→` con el cursor al final de la línea) |
+| **`↑` / `↓`**       | Navega por el historial                                               |
+| **`Enter`**         | Ejecuta el comando y lo guarda en `~/.bash_history`                   |
+| **`Ctrl + C`**      | Descarta la línea actual o cancela el programa en ejecución           |
+| **`exit`**          | Cierra la terminal                                                    |
 
 ## Actualizar
 
-Si haces cambios o descargas una nueva versión del repo:
+Si haces cambios o descargas una nueva versión del repositorio:
 
 ```bash
 git pull
 ./install.sh
 ```
 
-_(El script cierra automáticamente cualquier instancia activa de `ghost-hist.exe` antes de reemplazar el binario.)_
+Después, cierra y vuelve a abrir Git Bash. No hace falta cerrarlo antes: el script renombra el ejecutable en uso antes de copiar el nuevo.
 
 ## Desinstalar
 
-1. Elimina el bloque entre `# >>> ghost-hist >>>` y `# <<< ghost-hist <<<` en tu archivo `~/.bashrc`.
-2. Borra el ejecutable:
+1. Quita el arranque automático:
+
    ```bash
-   rm -f ~/.local/bin/ghost-hist.exe
+   rm -f ~/.ghost-hist.sh
+   sed -i '/# ghost-hist$/d' ~/.bashrc
    ```
+
+2. **Cierra todas las terminales** y abre una nueva.
+
+3. Borra el ejecutable y sus copias antiguas:
+
+   ```bash
+   rm -f ~/.local/bin/ghost-hist*.exe
+   ```
+
+Tu historial (`~/.bash_history`) se conserva.
