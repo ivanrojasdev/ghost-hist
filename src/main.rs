@@ -399,6 +399,7 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
     terminal::enable_raw_mode()?;
 
     let mut cursor_offset: usize = 0;
+    let mut drawn = (String::new(), 0); // lo último que se dibujó
 
     let result = (|| -> io::Result<String> {
         render(
@@ -413,8 +414,6 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
         let cmd = 'leer: loop {
             // Espera el primer evento
             let first = event::read()?;
-            // Al redimensionar no se redibuja: la terminal ya reacomoda el texto sola
-            let mut redraw = !matches!(first, Event::Resize(..));
             count_press_only(&first, &mut press_only);
             if let Some(cmd) =
                 process_event(first, history, &mut input, &mut cursor_pos, &mut hist_idx)?
@@ -427,7 +426,6 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
             while event::poll(Duration::ZERO)? {
                 let next = event::read()?;
                 count_press_only(&next, &mut press_only);
-                redraw |= !matches!(next, Event::Resize(..));
                 if let Some(cmd) =
                     process_event(next, history, &mut input, &mut cursor_pos, &mut hist_idx)?
                 {
@@ -441,9 +439,12 @@ fn read_line(history: &[String], prompt: &str) -> io::Result<String> {
                 break 'leer input.clone();
             }
 
-            if !redraw {
+            // Si no cambió el texto ni el cursor, no se redibuja nada
+            // (ej. Backspace al inicio, soltar una tecla o redimensionar)
+            if input == drawn.0 && cursor_pos == drawn.1 {
                 continue;
             }
+            drawn = (input.clone(), cursor_pos);
 
             let suggestion = if cursor_pos == input.chars().count() {
                 find_suggestion(history, &input)
