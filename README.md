@@ -1,13 +1,13 @@
 # ghost-hist
 
-Un editor de línea minimalista y rápido escrito en **Rust** para **Git Bash** (Windows) que muestra **sugerencias fantasma en gris** a partir de tu historial (`~/.bash_history`) y de los archivos y carpetas del directorio actual.
+Un editor de línea minimalista y rápido escrito en **Rust** para **Git Bash** (Windows) que muestra **sugerencias fantasma en gris** basadas únicamente en tu historial (`~/.bash_history`).
 
-Se inicia automáticamente al abrir Git Bash, sin atajos de teclado.
+Se inicia automáticamente al abrir Git Bash, sin necesidad de atajos de teclado. Utiliza `exec` para reemplazar el proceso de Bash y evitar procesos adicionales innecesarios.
 
 ## Requisitos
 
-- **Git Bash** (Windows)
-- **Rust y Cargo** instalados (`rustup`)
+- **Git Bash** (Windows).
+- **Rust y Cargo** instalados (`rustup`).
 
 ## Instalación
 
@@ -19,30 +19,28 @@ cd ghost-hist
 ./install.sh
 ```
 
-Eliminar la carpeta de clonacion del proyecto:
-
-```bash
-rm -rf ~/ghost-hist
-```
-
-Luego **cierra y vuelve a abrir Git Bash** para que `ghost-hist` se inicie automáticamente.
+Luego, **cierra y vuelve a abrir Git Bash** para que `ghost-hist` se inicie automáticamente.
 
 ### ¿Qué hace `install.sh`?
 
 1. Compila `ghost-hist` en modo `--release`.
-2. Copia el ejecutable a `~/.local/bin/ghost-hist.exe`.
-3. Crea `~/.ghost-hist.sh` con la configuración de arranque.
-4. Agrega a `~/.bashrc` una línea que carga esa configuración (reemplazando la de instalaciones anteriores).
+2. Instala el ejecutable en `~/.local/bin/ghost-hist.exe`.
+3. Configura el `PATH` para que Git Bash encuentre el ejecutable.
+4. Agrega la configuración de inicio automático directamente en `~/.bashrc`.
+5. Reemplaza cualquier bloque de configuración anterior de `ghost-hist` para evitar duplicados.
+6. Si es necesario, configura `.bash_profile` para que Git Bash cargue `.bashrc`.
+
+**Nota:** No se crea ningún archivo adicional de configuración. Todo se gestiona directamente desde `~/.bashrc`.
 
 ## Uso y atajos
 
-| Tecla / Comando     | Acción                                                                |
-| :------------------ | :-------------------------------------------------------------------- |
-| **`Tab`** o **`→`** | Acepta la sugerencia en gris (`→` con el cursor al final de la línea) |
-| **`↑` / `↓`**       | Navega por el historial                                               |
-| **`Enter`**         | Ejecuta el comando y lo guarda en `~/.bash_history`                   |
-| **`Ctrl + C`**      | Descarta la línea actual o cancela el programa en ejecución           |
-| **`exit`**          | Cierra la terminal                                                    |
+| Tecla / Comando | Acción |
+| :--- | :--- |
+| **`Tab`** o **`→`** | Acepta la sugerencia fantasma en gris. |
+| **`↑` / `↓`** | Navega por el historial. |
+| **`Enter`** | Ejecuta el comando y lo guarda en `~/.bash_history`. |
+| **`Ctrl + C`** | Limpia la línea actual. |
+| **`exit`** | Cierra la sesión de `ghost-hist`. |
 
 ## Actualizar
 
@@ -53,23 +51,17 @@ git pull
 ./install.sh
 ```
 
-Después, cierra y vuelve a abrir Git Bash. No hace falta cerrarlo antes: el script renombra el ejecutable en uso antes de copiar el nuevo.
+El instalador compila la nueva versión y reemplaza el ejecutable anterior. También actualiza el bloque de configuración en `~/.bashrc`, sin generar entradas duplicadas.
 
 ## Desinstalar
 
-1. Quita el arranque automático:
+1. Elimina el bloque comprendido entre `# >>> ghost-hist >>>` y `# <<< ghost-hist <<<` de tu archivo `~/.bashrc`.
+2. Elimina el ejecutable:
 
    ```bash
-   rm -f ~/.ghost-hist.sh
-   sed -i '/# ghost-hist$/d' ~/.bashrc
+   rm -f ~/.local/bin/ghost-hist.exe
    ```
 
-2. **Cierra todas las terminales** y abre una nueva.
+3. Abre una nueva sesión de Git Bash.
 
-3. Borra el ejecutable y sus copias antiguas:
-
-   ```bash
-   rm -f ~/.local/bin/ghost-hist*.exe
-   ```
-
-Tu historial (`~/.bash_history`) se conserva.
+**Nota:** La desinstalación no elimina tu historial (`~/.bash_history`) ni modifica tus demás configuraciones de Bash.
