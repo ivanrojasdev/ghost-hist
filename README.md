@@ -77,7 +77,7 @@ El instalador descarga la última versión publicada en GitHub Releases y reempl
 2. Elimina el ejecutable:
 
    ```bash
-   rm -f ~/.local/bin/ghost-hist.exe
+   rm -rf "$LOCALAPPDATA/Programs/ghost-hist"
    ```
 
 3. Abre una nueva sesión de Git Bash.

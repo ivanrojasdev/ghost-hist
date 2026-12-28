@@ -6,9 +6,7 @@ REPO="ivanrojasdev/ghost-hist"
 ASSET="ghost-hist.exe"
 DOWNLOAD_URL="https://github.com/$REPO/releases/latest/download/$ASSET"
 
-BIN_DIR="$HOME/.local/bin"
 BASHRC="$HOME/.bashrc"
-TARGET="$BIN_DIR/ghost-hist.exe"
 
 echo "1) Comprobando requisitos..."
 
@@ -17,17 +15,31 @@ if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
   exit 1
 fi
 
-if ! command -v curl >/dev/null 2>&1; then
-  echo "Error: curl no está disponible."
+for cmd in curl cygpath; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "Error: no se encontró el comando $cmd."
+    exit 1
+  fi
+done
+
+if [[ -z "${LOCALAPPDATA:-}" ]]; then
+  echo "Error: no se encontró la variable LOCALAPPDATA."
   exit 1
 fi
 
-echo "2) Descargando ghost-hist desde GitHub Releases..."
+LOCAL_APP_DATA="$(cygpath -u "$LOCALAPPDATA")"
+
+BIN_DIR="$LOCAL_APP_DATA/Programs/ghost-hist"
+TARGET="$BIN_DIR/$ASSET"
+
+echo "2) Preparando directorio de instalación..."
 
 mkdir -p "$BIN_DIR"
 
-TMP_DIR=$(mktemp -d)
+TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+
+echo "3) Descargando ghost-hist desde GitHub Releases..."
 
 if ! curl -fL --retry 3 --connect-timeout 15 \
   "$DOWNLOAD_URL" \
@@ -42,7 +54,7 @@ if [[ ! -s "$TMP_DIR/$ASSET" ]]; then
   exit 1
 fi
 
-echo "3) Instalando ghost-hist en $BIN_DIR..."
+echo "4) Instalando ghost-hist..."
 
 BACKUP=""
 
@@ -61,7 +73,11 @@ if ! mv "$TMP_DIR/$ASSET" "$TARGET"; then
   exit 1
 fi
 
-echo "4) Configurando el arranque automático..."
+if [[ -n "$BACKUP" ]]; then
+  rm -f "$BACKUP"
+fi
+
+echo "5) Configurando el arranque automático..."
 
 touch "$BASHRC"
 
@@ -77,7 +93,9 @@ fi
 # Configuración de ghost-hist
 cat >> "$BASHRC" <<'EOF'
 # >>> ghost-hist >>>
-export PATH="$HOME/.local/bin:$PATH"
+if [[ -n "${LOCALAPPDATA:-}" ]]; then
+  export PATH="$(cygpath -u "$LOCALAPPDATA")/Programs/ghost-hist:$PATH"
+fi
 
 if [[ $- == *i* && -z "${GHOST_HIST_ACTIVE:-}" && -t 0 ]]; then
   export GHOST_HIST_ACTIVE=1
@@ -95,4 +113,5 @@ fi
 
 echo ""
 echo "ghost-hist se instaló correctamente."
+echo "Ubicación: $TARGET"
 echo "Cierra y vuelve a abrir Git Bash para utilizarlo."
