@@ -523,6 +523,37 @@ fn render(
     stdout.flush()
 }
 
+/// Mueve el cursor sin borrar ni volver a dibujar la línea.
+fn move_cursor_only(
+    stdout: &mut io::Stdout,
+    prompt: &str,
+    input: &str,
+    cursor_pos: usize,
+    cursor_offset: &mut usize,
+    width: usize,
+) -> io::Result<()> {
+    let target = visible_len(prompt)
+        + input.chars().take(cursor_pos).map(cells).sum::<usize>();
+
+    let previous_row = *cursor_offset / width;
+    let target_row = target / width;
+
+    if target_row < previous_row {
+        execute!(stdout, cursor::MoveUp((previous_row - target_row) as u16))?;
+    } else if target_row > previous_row {
+        execute!(stdout, cursor::MoveDown((target_row - previous_row) as u16))?;
+    }
+
+    execute!(
+        stdout,
+        cursor::MoveToColumn((target % width) as u16),
+        cursor::Show
+    )?;
+
+    *cursor_offset = target;
+    stdout.flush()
+}
+
 /// Lo que se hace al terminar de escribir una línea.
 enum Action {
     Run(String), // Enter: ejecutar
@@ -724,7 +755,12 @@ fn read_line(
     terminal::enable_raw_mode()?;
 
     let mut cursor_offset: usize = 0;
-    let mut drawn = (String::new(), 0); // lo último que se dibujó
+    let mut drawn = (String::new(), 0); // último texto y posición dibujados
+    let mut drawn_suggestion: Option<String> = None;
+    let mut drawn_width = terminal::size()
+        .map(|(w, _)| w as usize)
+        .unwrap_or(80)
+        .max(1);
     let mut cleared = false; // se presionó Ctrl+L
 
     let result = (|| -> io::Result<String> {
@@ -736,6 +772,7 @@ fn read_line(
             None,
             &mut cursor_offset,
         )?;
+        drawn = (input.clone(), cursor_pos);
 
         let action = 'leer: loop {
             // Espera el primer evento
@@ -794,25 +831,50 @@ fn read_line(
                 break 'leer Action::Run(input.clone());
             }
 
-            // Tras limpiar la pantalla hay que dibujar de nuevo el prompt y la línea
+            // Tras limpiar la pantalla hay que dibujar de nuevo el prompt y la línea.
             if cleared {
                 cleared = false;
                 cursor_offset = 0;
                 drawn.1 = usize::MAX;
+                drawn_suggestion = None;
+                drawn_width = 0;
             }
-
-            // Si no cambió el texto ni el cursor, no se redibuja nada
-            // (ej. Backspace al inicio, soltar una tecla o redimensionar)
-            if input == drawn.0 && cursor_pos == drawn.1 {
-                continue;
-            }
-            drawn = (input.clone(), cursor_pos);
 
             let suggestion = if cursor_pos == input.chars().count() {
                 find_suggestion(history, &input)
             } else {
                 None
             };
+
+            let width = terminal::size()
+                .map(|(w, _)| w as usize)
+                .unwrap_or(80)
+                .max(1);
+
+            // Si solo se movió el cursor y no cambió la sugerencia ni el ancho,
+            // desplazamos el cursor directamente sin limpiar la terminal.
+            if input == drawn.0
+                && suggestion == drawn_suggestion
+                && width == drawn_width
+            {
+                if cursor_pos != drawn.1 {
+                    move_cursor_only(
+                        &mut stdout,
+                        prompt,
+                        &input,
+                        cursor_pos,
+                        &mut cursor_offset,
+                        width,
+                    )?;
+                    drawn.1 = cursor_pos;
+                }
+                continue;
+            }
+
+            // El contenido, la sugerencia o el ancho cambiaron: redibujar.
+            drawn = (input.clone(), cursor_pos);
+            drawn_suggestion = suggestion.clone();
+            drawn_width = width;
 
             render(
                 &mut stdout,
