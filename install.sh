@@ -1,4 +1,3 @@
-```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -125,4 +124,3 @@ echo "ghost-hist se instaló correctamente."
 echo "Ubicación: $TARGET"
 echo "Fuente: GitHub Releases (latest)"
 echo "Cierra y vuelve a abrir Git Bash para utilizarlo."
-```
