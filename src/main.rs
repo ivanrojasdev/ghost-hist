@@ -1016,7 +1016,13 @@ fn deactivate_venv(venv_state: &mut Option<(PathBuf, PathBuf)>) {
 /// Ejecuta el comando en bash y devuelve su código de salida.
 fn run_bash(cmd: &str, venv_state: &Option<(PathBuf, PathBuf)>) -> i32 {
     let mut command = Command::new("bash");
-    command.args(["-c", cmd]);
+
+    // Desactiva la campana visual únicamente en Vim, después de cargar su vimrc.
+    // La función conserva los argumentos y no afecta a Neovim ni a otros programas.
+    let script = format!(
+        "function vim() {{ command vim -c 'set noerrorbells novisualbell t_vb=' \"$@\"; }}\n{cmd}"
+    );
+    command.args(["-c", &script]);
 
     if let Some((venv_dir, bin_dir)) = venv_state {
         command.env("VIRTUAL_ENV", venv_dir);
