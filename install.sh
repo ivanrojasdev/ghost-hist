@@ -1,4 +1,4 @@
-
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -15,7 +15,7 @@ if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
   exit 1
 fi
 
-for cmd in curl cygpath; do
+for cmd in curl cygpath file; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "Error: no se encontró el comando $cmd."
     exit 1
@@ -39,31 +39,44 @@ mkdir -p "$BIN_DIR"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "3) Descargando ghost-hist desde GitHub Releases..."
+TEMP_EXE="$TMP_DIR/$ASSET"
+
+echo "3) Descargando la última versión de GitHub Releases..."
 
 if ! curl -fL --retry 3 --connect-timeout 15 \
   "$DOWNLOAD_URL" \
-  -o "$TMP_DIR/$ASSET"; then
+  -o "$TEMP_EXE"; then
   echo "Error: no se pudo descargar ghost-hist."
-  echo "Comprueba que exista una versión publicada en GitHub Releases."
+  echo "Comprueba que exista un Release publicado en GitHub."
   exit 1
 fi
 
-if [[ ! -s "$TMP_DIR/$ASSET" ]]; then
+if [[ ! -s "$TEMP_EXE" ]]; then
   echo "Error: el archivo descargado está vacío."
   exit 1
 fi
 
-echo "4) Instalando ghost-hist..."
+echo "4) Verificando ejecutable..."
+
+if ! file "$TEMP_EXE" | grep -qiE 'PE32|MS Windows'; then
+  echo "Error: el archivo descargado no parece ser un ejecutable de Windows."
+  exit 1
+fi
+
+echo "5) Instalando ghost-hist..."
 
 BACKUP=""
 
 if [[ -f "$TARGET" ]]; then
   BACKUP="$BIN_DIR/ghost-hist.old.$$.exe"
-  mv "$TARGET" "$BACKUP"
+
+  if ! mv "$TARGET" "$BACKUP"; then
+    echo "Error: no se pudo respaldar el ejecutable anterior."
+    exit 1
+  fi
 fi
 
-if ! mv "$TMP_DIR/$ASSET" "$TARGET"; then
+if ! mv "$TEMP_EXE" "$TARGET"; then
   echo "Error: no se pudo instalar ghost-hist."
 
   if [[ -n "$BACKUP" ]]; then
@@ -77,20 +90,17 @@ if [[ -n "$BACKUP" ]]; then
   rm -f "$BACKUP"
 fi
 
-echo "5) Configurando el arranque automático..."
+echo "6) Configurando el arranque automático..."
 
 touch "$BASHRC"
 
-# Elimina configuraciones anteriores
 sed -i '/# >>> ghost-hist >>>/,/# <<< ghost-hist <<</d' "$BASHRC"
 sed -i '/# ghost-hist$/d' "$BASHRC"
 
-# Asegura que el archivo termine en salto de línea
 if [[ -s "$BASHRC" && -n "$(tail -c1 "$BASHRC")" ]]; then
   echo >> "$BASHRC"
 fi
 
-# Configuración de ghost-hist
 cat >> "$BASHRC" <<'EOF'
 # >>> ghost-hist >>>
 if [[ -n "${LOCALAPPDATA:-}" ]]; then
@@ -104,7 +114,6 @@ fi
 # <<< ghost-hist <<<
 EOF
 
-# Configura .bash_profile si no existe ningún archivo de inicio
 if [[ ! -f "$HOME/.bash_profile" &&
       ! -f "$HOME/.bash_login" &&
       ! -f "$HOME/.profile" ]]; then
@@ -114,4 +123,6 @@ fi
 echo ""
 echo "ghost-hist se instaló correctamente."
 echo "Ubicación: $TARGET"
+echo "Fuente: GitHub Releases (latest)"
 echo "Cierra y vuelve a abrir Git Bash para utilizarlo."
+```
